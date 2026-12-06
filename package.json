@@ -11,10 +11,11 @@
   ],
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc -b --noEmit",
+    "typecheck": "tsc -b",
     "test": "vitest run",
     "test:watch": "vitest",
-    "demo:core": "tsx packages/core/src/demo.ts"
+    "demo:core": "tsx packages/core/src/demo.ts",
+    "demo:p1-phase-a": "tsx packages/agent-harness/src/demo.ts"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.0",

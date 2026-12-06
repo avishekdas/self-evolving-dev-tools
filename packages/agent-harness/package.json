@@ -1,0 +1,20 @@
+{
+  "name": "@self-evolving/agent-harness",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --noEmit",
+    "repl": "tsx src/repl.ts"
+  },
+  "dependencies": {
+    "@self-evolving/core": "*",
+    "zod": "^3.24.2"
+  }
+}

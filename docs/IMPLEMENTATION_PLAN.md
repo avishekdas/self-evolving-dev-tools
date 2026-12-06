@@ -74,23 +74,23 @@ flowchart LR
 **Goal**: Faithfully recreate Steve Sanderson's NDC Oslo 2026 coding agent harness demo.
 
 ### Sequential Contracts
-- [ ] **M1.0 (Scaffold & Contracts)**: Create `packages/agent-harness/package.json`, `tsconfig.json`, and `src/types.ts` (defining `CompactionStrategy`, `AgentOptions`, and `SessionFactory` interface). Verify `npm run typecheck`.
+- [x] ✅ **M1.0 (Scaffold & Contracts)**: Create `packages/agent-harness/package.json`, `tsconfig.json`, and `src/types.ts` (defining `CompactionStrategy`, `AgentOptions`, and `SessionFactory` interface). Verify `npm run typecheck`.
 
 ### Parallel Lanes (100% Disjoint)
-- [ ] **Lane A — Nested-Loop Agent** (`packages/agent-harness/src/agent.ts`):
+- [x] ✅ **Lane A — Nested-Loop Agent** (`packages/agent-harness/src/agent.ts`):
   - *TDD*: `test/agent.test.ts` — inner tool loop termination, `maxToolIterations` cap, concurrent `Promise.all` for `read-only` tools, serialized execution for `workspace-write` tools, `AgentSession` streaming events, and pluggable `CompactionStrategy` hook.
   - *Impl*: `Agent` (`HarnessSession`).
-- [ ] **Lane B — Core Tools & Cross-Session Memory** (`packages/agent-harness/src/tools/core-tools.ts`, `src/tools/memory.ts`):
+- [x] ✅ **Lane B — Core Tools & Cross-Session Memory** (`packages/agent-harness/src/tools/core-tools.ts`, `src/tools/memory.ts`):
   - *TDD*: `test/core-tools.test.ts`, `test/memory.test.ts` — `read_file` (full + `startLine`/`endLine`), `write_file` (auto-mkdir), `shell` execution in workspace, `store_memory` append, and `buildSystemPromptWithMemories` injection across restarts.
   - *Impl*: `core-tools.ts` and `memory.ts`.
-- [ ] **Lane C — Compaction & Parallel Sub-Agents** (`packages/agent-harness/src/compaction.ts`, `src/tools/subagent.ts`):
+- [x] ✅ **Lane C — Compaction & Parallel Sub-Agents** (`packages/agent-harness/src/compaction.ts`, `src/tools/subagent.ts`):
   - *TDD*: `test/compaction.test.ts`, `test/subagent.test.ts` — `none` throwing `context_overflow` past 1,000 tokens, `naive` amnesia, `summarize` preserving system prompt + user facts, `spawn_subagent` using injected `SessionFactory` (no circular import on `agent.ts`), `allowedModels` validation, parallel fan-out, and `maxDepth` recursion guard.
   - *Impl*: `compaction.ts` and `subagent.ts`.
 
 ### Integration, Demo & Gate
-- [ ] **M1.4 Integration**: Implement `src/repl.ts`, `src/index.ts`, and scripted demo runner wiring `Agent` + tools + compaction + sub-agents + memory.
-- [ ] **Demoable Piece**: `npm run demo:p1-phase-a` (interactive CLI + scripted walkthrough) reproducing all 5 stage demos: `readme.md` read, `index.js` Fibonacci generation/run, 1,000-token compaction (naive vs. summary), parallel 2-model code review sub-agents, and cross-session `"who and where am I"` memory.
-- [ ] **North Star Review, Diagram Update & Handoff**: Compare against `project-1` §§1–4; turn `M1_AGENT` green (`built`) in `docs/DESIGN.md` §8; update `docs/SESSION_HANDOFF.md`.
+- [x] ✅ **M1.4 Integration**: Implement `src/repl.ts`, `src/index.ts`, and scripted demo runner wiring `Agent` + tools + compaction + sub-agents + memory.
+- [x] ✅ **Demoable Piece**: `npm run demo:p1-phase-a` (interactive CLI + scripted walkthrough) reproducing all 5 stage demos: `readme.md` read, `index.js` Fibonacci generation/run, 1,000-token compaction (naive vs. summary), parallel 2-model code review sub-agents, and cross-session `"who and where am I"` memory.
+- [x] ✅ **North Star Review, Diagram Update & Handoff**: Compare against `project-1` §§1–4; turn `M1_AGENT` green (`built`) in `docs/DESIGN.md` §8; update `docs/SESSION_HANDOFF.md`.
 
 ---
 
