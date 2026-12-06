@@ -174,23 +174,23 @@ flowchart LR
 **Goal**: Recreate Steve Sanderson's Windows XP zero-code hallucinated UI desktop with per-window sessions, event-driven HTML diffs, Infinite App Catalog, and cross-app `open_file`/`save_file`.
 
 ### Sequential Contracts
-- [ ] **M5.0 (Shared Contracts & Scaffold)**: Create `packages/vibe-os/shared` (browser-safe Zod schemas for `DiffOp`, `UiEvent` + `formState`, `FilePickerRpc`, `CatalogApp`, `PinBinding` + tests), plus `server/package.json`, `server/tsconfig.json`, `client/package.json`, `client/tsconfig.json`, `client/vite.config.ts`. Verify `npm run typecheck`.
+- [x] ✅ **M5.0 (Shared Contracts & Scaffold)**: Create `packages/vibe-os/shared` (browser-safe Zod schemas for `DiffOp`, `UiEvent` + `formState`, `FilePickerRpc`, `CatalogApp`, `PinBinding` + tests), plus `server/package.json`, `server/tsconfig.json`, `client/package.json`, `client/tsconfig.json`, `client/vite.config.ts`. Verify `npm run typecheck`.
 
 ### Parallel Lanes (100% Disjoint)
-- [ ] **Lane A — Per-Window Actor Server, Diff Parser & Catalog** (`packages/vibe-os/server/src/vibe-session.ts`, `diff-parser.ts`, `catalog.ts`):
+- [x] ✅ **Lane A — Per-Window Actor Server, Diff Parser & Catalog** (`packages/vibe-os/server/src/vibe-session.ts`, `diff-parser.ts`, `catalog.ts`):
   - *TDD*: `test/diff-parser.test.ts` (Phase A `replace`/`append` regex → `DiffOp[]`), `test/vibe-session.test.ts` (single-concurrency per-window actor, `domVersion` fencing, `pendingRpcs` timeout/cancel/disconnect cleanup, modal queue), `test/catalog.test.ts` (3–7 generated apps).
   - *Impl*: `vibe-session.ts`, `diff-parser.ts`, `catalog.ts`.
-- [ ] **Lane B — XP Desktop Shell & Pure Diff Applier** (`packages/vibe-os/client/src/apply-diff-ops.ts`, `DirectSurface.tsx`, `Desktop.tsx`, `WindowFrame.tsx`):
+- [x] ✅ **Lane B — XP Desktop Shell & Pure Diff Applier** (`packages/vibe-os/client/src/apply-diff-ops.ts`, `DirectSurface.tsx`, `Desktop.tsx`, `WindowFrame.tsx`):
   - *TDD*: `test/apply-diff-ops.test.ts` (`replace`, `append`, `remove`, `setAttr` updating live `.value`/`.checked`), `test/Desktop.test.tsx` (launcher, taskbar minimize/restore, window clamping, busy indicator, `submit`/`<a>` `preventDefault`, ignoring `click` on `<input type="text">`/`<textarea>` & dropping stale `domVersion` diffs per `FE-2`, `formState` attachment on click; accepts modal slot prop).
   - *Impl*: XP shell and Phase A `DirectSurface` (gated behind explicit demo flag).
-- [ ] **Lane C — OS File Picker Modal & Cross-App Storage** (`packages/vibe-os/client/src/FilePickerModal.tsx`, `file-store.ts`):
+- [x] ✅ **Lane C — OS File Picker Modal & Cross-App Storage** (`packages/vibe-os/client/src/FilePickerModal.tsx`, `file-store.ts`):
   - *TDD*: `test/FilePickerModal.test.tsx` (explicit user confirmation required, cancel emits `{ status: "cancelled" }`, filename validation, `localStorage` save/load round-trip).
   - *Impl*: `FilePickerModal.tsx` and `localStorage` store.
 
 ### Integration, Demo & Gate
-- [ ] **M5.4 Integration**: Implement `packages/vibe-os/server/src/index.ts` (HTTP/WS server) and wire `FilePickerModal` + `file-store.ts` into `Desktop.tsx`.
-- [ ] **Demoable Piece**: `npm run demo:p3-phase-a` launches Vibe OS desktop demonstrating Calculator (`4 + 8 = 12`), Infinite App Catalog (`"copilot ultimate for cats"` → **Cat Pilot**), and cross-app `todo.md` save in Notepad → open in **To-Do Pro**.
-- [ ] **North Star Review, Diagram Update & Handoff**: Compare against `project-3` §§1–3 and `DS-3`, `FE-2`; turn `M5_CLIENT,M5_SERVER` green (`built`) in `docs/DESIGN.md` §8; update `docs/SESSION_HANDOFF.md`.
+- [x] ✅ **M5.4 Integration**: Implement `packages/vibe-os/server/src/index.ts` (HTTP/WS server) and wire `FilePickerModal` + `file-store.ts` into `Desktop.tsx`.
+- [x] ✅ **Demoable Piece**: `npm run demo:p3-phase-a` launches Vibe OS desktop demonstrating Calculator (`4 + 8 = 12`), Infinite App Catalog (`"copilot ultimate for cats"` → **Cat Pilot**), and cross-app `todo.md` save in Notepad → open in **To-Do Pro**.
+- [x] ✅ **North Star Review, Diagram Update & Handoff**: Compare against `project-3` §§1–3 and `DS-3`, `FE-2`; turn `M5_CLIENT,M5_SERVER` green (`built`) in `docs/DESIGN.md` §8; update `docs/SESSION_HANDOFF.md`.
 
 ---
 

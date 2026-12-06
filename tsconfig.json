@@ -5,6 +5,9 @@
     { "path": "./packages/agent-harness" },
     { "path": "./packages/pr-assistant/shared" },
     { "path": "./packages/pr-assistant/server" },
-    { "path": "./packages/pr-assistant/client" }
+    { "path": "./packages/pr-assistant/client" },
+    { "path": "./packages/vibe-os/shared" },
+    { "path": "./packages/vibe-os/server" },
+    { "path": "./packages/vibe-os/client" }
   ]
 }

@@ -1,32 +1,32 @@
 # Session Handoff Ledger
 
 ## Active Milestone & Last Completed Boundary
-- **Milestone**: M4 Complete → Ready for **M5 — Project 3 Phase A: Vibe OS Hallucinated UI Desktop (As-Is Demo)**
-- **Last Completed Boundary**: Boundary 3 (Post-Milestone Gate for M4)
+- **Milestone**: M5 Complete → Ready for **M6 — Project 3 Phase B: Production-Hardened Generative UI (Final Milestone)**
+- **Last Completed Boundary**: Boundary 3 (Post-Milestone Gate for M5)
 
 ## Completed Files & Verified Commands
 - `packages/core` (M0 + M2 hardening): `types.ts`, `tool.ts`, `tokens.ts`, `protocol/index.ts`, `adapters/*`, `resilience.ts`, `factory.ts`, `hardening/{path-jail,approval,output-guard}.ts`, `index.ts`, `demo.ts`.
 - `packages/agent-harness` (M1 + M2 Phase B): `types.ts`, `agent.ts`, `compaction.ts`, `tools/*`, `repl.ts`, `hardening/*`, `eval/*`, `demo.ts`, `demo-phase-b.ts`.
-- `packages/pr-assistant` (M3 Phase A + M4 Phase B):
-  - `shared/src/index.ts` (browser-safe Zod wire contracts for Diagram, Checklist, `/ws`, and AHP JSON-RPC 2.0 + channel URIs).
-  - `server/src/{types,worktree,worktree-gc,github,review-tools,session-store,sqlite-store,index,demo-phase-a,demo-phase-b}.ts`
-  - `server/src/ahp/{protocol,replay,server,client}.ts`
-  - `server/src/self-mod/{staging,supervisor}.ts` + `server/test/fixtures/{good-server,crash-server}.mjs`
-  - `server/src/security/ws-auth.ts`
-  - `client/src/{ArchitectureDiagram,ChecklistSidebar,ChatPanel,SelfModBanner,App,main}.tsx` + `client/src/ws-client.ts`
+- `packages/pr-assistant` (M3 Phase A + M4 Phase B): `shared/`, `server/` (SQLite WAL, buffered replay, staging + blue/green supervisor, WS/AHP auth, lease-aware worktree GC, `demo-phase-a.ts`, `demo-phase-b.ts`), `client/` (ELK diagram, checklist, chat, `SelfModBanner`).
+- `packages/vibe-os` (M5 Phase A):
+  - `shared/src/index.ts` (browser-safe Zod wire contracts: `DiffOp`, `UiEvent` + `formState`, `FilePickerRpc`, `CatalogApp`, `PinBinding`, `PinnedAppTemplate`, WS envelopes, `isSafeSetAttrName`).
+  - `server/src/{types,diff-parser,vibe-session,catalog,index,demo-phase-a}.ts`
+  - `client/src/{types,apply-diff-ops,DirectSurface,WindowFrame,Desktop,file-store,FilePickerModal,App,main}.tsx`
 - Verified commands:
-  - `npm run typecheck` (`tsc -b`): 0 errors across all 5 TS project references
-  - `npm test`: 40 test files, 283/283 tests passed in 5.08s
-  - `npm run build -w @self-evolving/pr-assistant-client`: Vite production build succeeded
-  - `npm run demo:p2-phase-b`: passed cleanly (broken self-mod rejected/rolled back preserving SQLite state + valid self-mod blue/green swap with `lastSeenSeq` delta replay)
-- Updated `docs/DESIGN.md` §8 (`M0_*`, `M1_AGENT`, `M2_HARD`, `M3_CLIENT`, `M3_SERVER`, `M4_HARD` marked `built` / green) and `docs/IMPLEMENTATION_PLAN.md` (`M0`–`M4` checked `✅`).
+  - `npm run typecheck` (`tsc -b`): 0 errors across all 8 TS project references
+  - `npm test`: 48 test files, 343/343 tests passed in 5.32s
+  - `npm run build -w @self-evolving/vibe-os-client`: Vite production build succeeded in 489ms
+  - `npm run demo:p3-phase-a`: passed cleanly (Calculator `4 + 8 = 12`, Infinite App Catalog `"copilot ultimate for cats"` → Cat Pilot, cross-app `todo.md` Notepad → To-Do Pro)
+- Updated `docs/DESIGN.md` §8 (`M0_*`–`M5_*` marked `built` / green; only `M6_HARD` remaining) and `docs/IMPLEMENTATION_PLAN.md` (`M0`–`M5` checked `✅`).
 
 ## Exact Next Entry Point
-- **M5.0 (Sequential Contracts & Scaffold)** for Project 3 Phase A (`packages/vibe-os`):
-  - Create `packages/vibe-os/shared` (browser-safe Zod schemas for `DiffOp`, `UiEvent` + `formState`, `FilePickerRpc`, `CatalogApp`, `PinBinding` + `test/contracts.test.ts`), `packages/vibe-os/server` (`package.json`, `tsconfig.json`), `packages/vibe-os/client` (`package.json`, `tsconfig.json`, `vite.config.ts`), and wire TS project references + Vitest aliases.
-  - First Red test: `packages/vibe-os/shared/test/contracts.test.ts`.
-  - After `M5.0` passes `npm run typecheck`, dispatch M5 Parallel Lanes A (`vibe-session.ts`, `diff-parser.ts`, `catalog.ts`), B (`apply-diff-ops.ts`, `DirectSurface.tsx`, `Desktop.tsx`, `WindowFrame.tsx`), and C (`FilePickerModal.tsx`, `file-store.ts`).
+- **M6 Parallel Lanes A, B, C** (100% disjoint, purely additive modules — zero wiring until `M6.4`):
+  - Lane A: `packages/vibe-os/client/src/{sanitizer,iframe-runtime,SandboxSurface}.tsx` (DOMPurify + CSP nonce + `sandbox="allow-scripts"` + `MessageChannel` / `sessionNonce` verification per `SEC-1`)
+  - Lane B: `packages/vibe-os/server/src/{json-diff,compute-tools}.ts` (Zod JSON `DiffOp[]` with retry feedback + `math_eval`, `date_calc`, `query_records`)
+  - Lane C: `packages/vibe-os/client/src/{idb-file-store,TemplatePinStore}.ts` (IndexedDB file store + re-sanitized HTML snapshot & declarative `PinBinding` executor)
+- After Lanes A/B/C unit tests pass, execute `M6.4` Integration + `npm run demo:p3-phase-b` + Final North Star Gate (turning `M6_HARD` green so every node in `docs/DESIGN.md` §8 is green!).
 
 ## Open Decisions / Environment Notes
-- Node.js `v24.22.1`, npm `11.19.1`, Vitest `3.2.7`, React `19`, Vite `6`, `elkjs`, built-in `node:sqlite` (`DatabaseSync`).
-- Note: Loopback HTTP/WebSocket tests (`ahp.test.ts`, `server-e2e.test.ts`, `supervisor.test.ts`, `phase-b-e2e.test.ts`) bind `127.0.0.1` ephemeral port `0` and require loopback socket access outside the sandbox.
+- Node.js `v24.22.1`, npm `11.19.1`, Vitest `3.2.7`, React `19`, Vite `7.3.8`, `fake-indexeddb`.
+- Note: For M6 Lane A (`sanitizer.ts`), check whether `dompurify` needs to be installed or if a zero-dependency/installed DOMPurify package is present in `node_modules`.
+- Loopback HTTP/WebSocket tests bind `127.0.0.1` ephemeral port `0` and require loopback socket access outside the sandbox.
