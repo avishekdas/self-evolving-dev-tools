@@ -13,13 +13,20 @@ import {
   type SessionSnapshot,
   type WsServerMessage,
 } from "@self-evolving/pr-assistant-shared";
+import { SessionNotFoundError, subscribeWithReplay } from "./ahp/replay.js";
 import { AhpServer } from "./ahp/server.js";
 import {
   SelfModController,
   createReviewTools,
   createSelfModTools,
 } from "./review-tools.js";
+import {
+  authenticateUpgradeRequest,
+  constantTimeTokenEqual,
+  type WsSecurityOptions,
+} from "./security/ws-auth.js";
 import { DefaultSessionEventBus, InMemorySessionStore } from "./session-store.js";
+import { SqliteSessionStore } from "./sqlite-store.js";
 import type {
   PrProvider,
   PullRequestInfo,
@@ -28,22 +35,42 @@ import type {
   WorktreeLease,
 } from "./types.js";
 import type { WorktreeManager } from "./worktree.js";
+import {
+  WorktreeGarbageCollector,
+  type WorktreeGcOptions,
+} from "./worktree-gc.js";
 
 export * from "./types.js";
 export * from "./worktree.js";
+export * from "./worktree-gc.js";
 export * from "./github.js";
 export * from "./review-tools.js";
 export * from "./session-store.js";
+export * from "./sqlite-store.js";
 export * from "./ahp/protocol.js";
+export * from "./ahp/replay.js";
 export * from "./ahp/server.js";
 export * from "./ahp/client.js";
+export * from "./security/ws-auth.js";
+export * from "./self-mod/staging.js";
+export * from "./self-mod/supervisor.js";
 
 export interface PrAssistantServerOptions {
   provider?: ModelProvider;
   store?: SessionStore;
+  /** Optional SQLite database path; when set and `store` is omitted, uses `SqliteSessionStore` (WAL). */
+  dbPath?: string;
+  /** Boot SQLite store in read-only mode (DS-4 green server pre-promotion). */
+  readOnly?: boolean;
   bus?: SessionEventBus;
   prProvider?: PrProvider;
   worktreeManager?: WorktreeManager;
+  /** Optional lease-aware worktree GC settings (requires `worktreeManager`). */
+  worktreeGc?: Omit<WorktreeGcOptions, "target" | "sessionStore" | "getActiveSessionPrNumbers">;
+  /** Optional WS/AHP security options (Bearer/ticket auth + Origin/Host allowlists). */
+  security?: WsSecurityOptions;
+  /** Optional allowlist for tunneled AHP client tools. */
+  allowedClientTools?: string[];
   appSourceDir?: string;
   model?: string;
 }
@@ -70,12 +97,17 @@ export class PrAssistantServer {
   public readonly bus: SessionEventBus;
   public readonly ahpServer: AhpServer;
   public readonly serverBootId: string;
+  public readonly worktreeGc?: WorktreeGarbageCollector;
 
   private readonly provider: ModelProvider;
   private readonly prProvider?: PrProvider;
   private readonly worktreeManager?: WorktreeManager;
+  private readonly security?: WsSecurityOptions;
   private readonly appSourceDir?: string;
   private readonly model?: string;
+  private readonly ownsSqliteStore: boolean;
+  private _readOnly: boolean;
+  private _draining = false;
 
   private readonly sessions = new Map<string, ActiveSessionRuntime>();
   private readonly wsServer: WebSocketServer;
@@ -84,13 +116,41 @@ export class PrAssistantServer {
 
   constructor(options: PrAssistantServerOptions = {}) {
     this.provider = options.provider ?? createModelProviderFromEnv();
-    this.store = options.store ?? new InMemorySessionStore();
+    this._readOnly = Boolean(options.readOnly);
+    if (options.store) {
+      this.store = options.store;
+      this.ownsSqliteStore = false;
+    } else if (options.dbPath) {
+      this.store = new SqliteSessionStore({
+        dbPath: options.dbPath,
+        readOnly: this._readOnly,
+      });
+      this.ownsSqliteStore = true;
+    } else {
+      this.store = new InMemorySessionStore();
+      this.ownsSqliteStore = false;
+    }
     this.bus = options.bus ?? new DefaultSessionEventBus(this.store);
     this.serverBootId = this.bus.serverBootId;
     this.prProvider = options.prProvider;
     this.worktreeManager = options.worktreeManager;
+    this.security = options.security
+      ? {
+          ...options.security,
+          allowedHosts: [...options.security.allowedHosts],
+          allowedOrigins: [...options.security.allowedOrigins],
+        }
+      : undefined;
     this.appSourceDir = options.appSourceDir;
     this.model = options.model;
+
+    if (this.worktreeManager && options.worktreeGc) {
+      this.worktreeGc = new WorktreeGarbageCollector({
+        ...options.worktreeGc,
+        target: this.worktreeManager,
+        sessionStore: this.store,
+      });
+    }
 
     this.wsServer = new WebSocketServer({ noServer: true });
     this.wsServer.on("connection", (ws) => this.handleBrowserConnection(ws));
@@ -98,10 +158,60 @@ export class PrAssistantServer {
     this.ahpServer = new AhpServer({
       store: this.store,
       bus: this.bus,
+      allowedClientTools: options.allowedClientTools ?? this.security?.allowedClientTools,
+      maxToolOutputChars: this.security?.maxClientToolOutputChars,
       onPrompt: async (sessionId, text) => {
         await this.runSessionPrompt(sessionId, text);
       },
     });
+  }
+
+  public get isReadOnly(): boolean {
+    if (this.store instanceof SqliteSessionStore) {
+      return this.store.isReadOnly;
+    }
+    return this._readOnly;
+  }
+
+  public get isDraining(): boolean {
+    return this._draining;
+  }
+
+  /** Add an allowed `Host` header value (useful after binding an ephemeral port `0`). */
+  public addAllowedHost(host: string): void {
+    if (this.security && !this.security.allowedHosts.includes(host)) {
+      this.security.allowedHosts.push(host);
+    }
+  }
+
+  /**
+   * DS-4 blue-server drain hook: stop accepting new writes, wait for in-flight
+   * prompt queues, flush SQLite WAL, and close the DB handle cleanly.
+   */
+  public async drain(): Promise<void> {
+    this._draining = true;
+    this.worktreeGc?.stop();
+
+    await Promise.allSettled(
+      [...this.sessions.values()].map((r) => r.promptQueue)
+    );
+
+    if (this.store instanceof SqliteSessionStore && !this.store.isClosed) {
+      if (!this.store.isReadOnly) {
+        this.store.flushWal();
+      }
+      this.store.close();
+    }
+  }
+
+  /**
+   * DS-4 green-server promote hook: switch SQLite store from read-only to read-write.
+   */
+  public promoteToReadWrite(): void {
+    if (this.store instanceof SqliteSessionStore && this.store.isReadOnly) {
+      this.store.promoteToReadWrite();
+    }
+    this._readOnly = false;
   }
 
   public async createPrSession(input: {
@@ -115,6 +225,7 @@ export class PrAssistantServer {
     if (input.prNumber !== undefined) {
       if (this.worktreeManager) {
         lease = await this.worktreeManager.acquireLease(input.prNumber);
+        this.worktreeGc?.touch(input.prNumber);
       }
       if (this.prProvider) {
         prInfo = await this.prProvider.fetchPullRequest(input.prNumber);
@@ -251,6 +362,8 @@ export class PrAssistantServer {
   }
 
   public async close(): Promise<void> {
+    this.worktreeGc?.stop();
+
     for (const [ws, subs] of this.wsSubscriptions.entries()) {
       for (const unsub of subs.values()) {
         unsub();
@@ -274,20 +387,95 @@ export class PrAssistantServer {
       this.httpServer = null;
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
+
+    if (
+      this.ownsSqliteStore &&
+      this.store instanceof SqliteSessionStore &&
+      !this.store.isClosed
+    ) {
+      this.store.close();
+    }
+  }
+
+  private isAdminAuthorized(req: IncomingMessage): boolean {
+    if (!this.security?.bearerTokens || this.security.bearerTokens.length === 0) {
+      return true;
+    }
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
+      return false;
+    }
+    const candidate = authHeader.slice("Bearer ".length).trim();
+    return this.security.bearerTokens.some((token) =>
+      constantTimeTokenEqual(candidate, token)
+    );
   }
 
   private handleHttpRequest(req: IncomingMessage, res: ServerResponse): void {
     const urlPath = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
 
     if (req.method === "GET" && urlPath === "/healthz") {
-      res.writeHead(200, { "content-type": "application/json" });
+      const statusCode = this._draining ? 503 : 200;
+      const sessionCount =
+        this.store instanceof SqliteSessionStore && this.store.isClosed
+          ? 0
+          : this.store.listSessions().length;
+      res.writeHead(statusCode, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
-          status: "ok",
+          status: this._draining ? "draining" : "ok",
           serverBootId: this.serverBootId,
-          sessions: this.store.listSessions().length,
+          readOnly: this.isReadOnly,
+          sessions: sessionCount,
         })
       );
+      return;
+    }
+
+    if (req.method === "POST" && urlPath === "/admin/drain") {
+      if (!this.isAdminAuthorized(req)) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+      void this.drain()
+        .then(() => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ status: "drained" }));
+        })
+        .catch((err) => {
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+        });
+      return;
+    }
+
+    if (req.method === "POST" && urlPath === "/admin/promote") {
+      if (!this.isAdminAuthorized(req)) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+      try {
+        this.promoteToReadWrite();
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ status: "promoted", readOnly: this.isReadOnly }));
+      } catch (err) {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      }
+      return;
+    }
+
+    if (req.method === "POST" && urlPath === "/auth/ticket" && this.security?.ticketStore) {
+      if (!this.isAdminAuthorized(req)) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+      const issued = this.security.ticketStore.issue();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(issued));
       return;
     }
 
@@ -309,6 +497,32 @@ export class PrAssistantServer {
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     const urlPath = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
 
+    if (urlPath !== "/ws" && urlPath !== "/ahp") {
+      socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
+    if (this.security) {
+      const auth = authenticateUpgradeRequest(req, this.security);
+      if (!auth.ok) {
+        const statusText =
+          auth.statusCode === 401
+            ? "Unauthorized"
+            : auth.statusCode === 403
+              ? "Forbidden"
+              : "Bad Request";
+        socket.write(
+          `HTTP/1.1 ${auth.statusCode} ${statusText}\r\n` +
+            `Content-Type: application/json\r\n` +
+            `Connection: close\r\n\r\n` +
+            JSON.stringify({ code: auth.code, error: auth.reason })
+        );
+        socket.destroy();
+        return;
+      }
+    }
+
     if (urlPath === "/ws") {
       this.wsServer.handleUpgrade(req, socket, head, (ws) => {
         this.wsServer.emit("connection", ws, req);
@@ -316,13 +530,7 @@ export class PrAssistantServer {
       return;
     }
 
-    if (urlPath === "/ahp") {
-      this.ahpServer.handleUpgrade(req, socket, head);
-      return;
-    }
-
-    socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
-    socket.destroy();
+    this.ahpServer.handleUpgrade(req, socket, head);
   }
 
   private sendWs(ws: WebSocket, msg: WsServerMessage): void {
@@ -378,40 +586,61 @@ export class PrAssistantServer {
     }
 
     if (msg.type === "subscribe") {
-      const snap = this.store.getSnapshot(msg.sessionId);
-      if (!snap) {
-        this.sendWs(ws, {
-          type: "error",
-          code: "SESSION_NOT_FOUND",
-          message: `Session "${msg.sessionId}" not found`,
-        });
-        return;
-      }
-
       subs.get(msg.sessionId)?.();
-      const unsub = this.bus.subscribe(msg.sessionId, (sequenced) => {
-        this.sendWs(ws, {
-          type: "event",
-          serverBootId: this.serverBootId,
-          seq: sequenced.seq,
-          sessionId: sequenced.sessionId,
-          event: sequenced.event,
-        });
-      });
-      subs.set(msg.sessionId, unsub);
+      subs.delete(msg.sessionId);
 
-      this.sendWs(ws, {
-        type: "hello",
-        serverBootId: this.serverBootId,
-        sessionId: msg.sessionId,
-        snapshotSeq: snap.snapshotSeq,
-        minRetainedSeq: snap.minRetainedSeq,
-        snapshot: snap.snapshot,
-      });
+      try {
+        const sub = subscribeWithReplay({
+          sessionId: msg.sessionId,
+          store: this.store,
+          bus: this.bus,
+          lastSeenSeq: msg.lastSeenSeq,
+          lastBootId: msg.lastBootId,
+          onDelivery: (delivery) => {
+            if (delivery.type === "snapshot") {
+              this.sendWs(ws, {
+                type: "hello",
+                serverBootId: delivery.serverBootId,
+                sessionId: delivery.sessionId,
+                snapshotSeq: delivery.snapshotSeq,
+                minRetainedSeq: delivery.minRetainedSeq,
+                snapshot: delivery.snapshot,
+              });
+            } else if (delivery.type === "event") {
+              this.sendWs(ws, {
+                type: "event",
+                serverBootId: delivery.serverBootId,
+                seq: delivery.event.seq,
+                sessionId: delivery.sessionId,
+                event: delivery.event.event,
+              });
+            }
+          },
+        });
+        subs.set(msg.sessionId, sub.unsubscribe);
+      } catch (err) {
+        if (err instanceof SessionNotFoundError) {
+          this.sendWs(ws, {
+            type: "error",
+            code: "SESSION_NOT_FOUND",
+            message: `Session "${msg.sessionId}" not found`,
+          });
+          return;
+        }
+        throw err;
+      }
       return;
     }
 
     if (msg.type === "prompt") {
+      if (this._draining) {
+        this.sendWs(ws, {
+          type: "error",
+          code: "SERVER_DRAINING",
+          message: "Server is draining for blue/green swap",
+        });
+        return;
+      }
       if (!this.sessions.has(msg.sessionId)) {
         this.sendWs(ws, {
           type: "error",

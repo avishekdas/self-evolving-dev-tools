@@ -150,22 +150,22 @@ flowchart LR
 **Goal**: Add crash-safe SQLite WAL persistence, buffered reconnect replay, transactional Git self-modification with auto-rollback, auth/origin/host hardening, and worktree GC.
 
 ### Parallel Lanes (100% Disjoint — Purely Additive Modules, Zero Wiring)
-- [ ] **Lane A — SQLite WAL Store & Buffered Replay** (`packages/pr-assistant/server/src/sqlite-store.ts`, `src/ahp/replay.ts`):
+- [x] ✅ **Lane A — SQLite WAL Store & Buffered Replay** (`packages/pr-assistant/server/src/sqlite-store.ts`, `src/ahp/replay.ts`):
   - *TDD*: `test/sqlite-store.test.ts` (Node 24 `node:sqlite` WAL persistence across restarts, read-only mode rejecting writes per `DS-4`, single-transaction `(snapshot, snapshotSeq)` read, `minRetainedSeq` gap fallback), `test/replay-sync.test.ts` (buffered-subscribe-then-replay verifying zero dropped/duplicated/reordered events under concurrent emits).
   - *Impl*: `SqliteSessionStore` and `ReplayController`.
-- [ ] **Lane B — Transactional Self-Mod Staging, Supervisor & UI Banner** (`packages/pr-assistant/server/src/self-mod/staging.ts`, `src/self-mod/supervisor.ts`, `packages/pr-assistant/client/src/SelfModBanner.tsx`):
+- [x] ✅ **Lane B — Transactional Self-Mod Staging, Supervisor & UI Banner** (`packages/pr-assistant/server/src/self-mod/staging.ts`, `src/self-mod/supervisor.ts`, `packages/pr-assistant/client/src/SelfModBanner.tsx`):
   - *TDD*: `test/staging.test.ts` (`self-mod/<ts>` worktree creation, isolated-env `VerificationRunner` stripping live secrets & blocking `.git/hooks`/`config` writes per `SEC-2`, compiler error feedback, live checkout promotion), `test/supervisor.test.ts` (unit tests with injected `ProcessLauncher` + real OS child-process test with `good-server.mjs` and `crash-server.mjs` on ephemeral ports verifying read-only green `/healthz` → blue drain → green promote and auto-rollback in <1s per `DS-4`), `test/SelfModBanner.test.tsx`.
   - *Impl*: `staging.ts`, `supervisor.ts`, `SelfModBanner.tsx`.
-- [ ] **Lane C — WS/AHP Security Middleware & Lease-Aware Worktree GC** (`packages/pr-assistant/server/src/security/ws-auth.ts`, `src/worktree-gc.ts`):
+- [x] ✅ **Lane C — WS/AHP Security Middleware & Lease-Aware Worktree GC** (`packages/pr-assistant/server/src/security/ws-auth.ts`, `src/worktree-gc.ts`):
   - *TDD*: `test/security-ws.test.ts` (reject `?token=` query auth, enforce `Authorization: Bearer` / single-use upgrade ticket on `/ws` and `/ahp` with hashed `timingSafeEqual`, exact `Origin` & `Host` allowlists, tunneled tool allowlist & output cap), `test/worktree-gc.test.ts` (TTL cleanup skipping worktrees with active leases).
   - *Impl*: `ws-auth.ts` and `worktree-gc.ts`.
 
 > **Intra-Milestone ~60% Handoff Checkpoint**: Safe pause after Lanes A, B, and C unit tests are green, before `M4.4`.
 
 ### Integration, Demo & Gate
-- [ ] **M4.4 Integration**: Wire `SqliteSessionStore`, `ReplayController`, `ws-auth.ts`, `worktree-gc.ts`, read-only boot + drain hooks into `server/src/index.ts` and `ahp/server.ts`, and mount `SelfModBanner.tsx` in `client/src/App.tsx`.
-- [ ] **Demoable Piece**: `npm run demo:p2-phase-b` runs the supervised PR Assistant demonstrating: (1) broken self-mod edit rejected/rolled back while preserving SQLite state; (2) valid self-mod edit swapping cleanly with `lastSeenSeq` delta replay.
-- [ ] **North Star Review, Diagram Update & Handoff**: Audit against `project-2` §5 and `SEC-2`, `SEC-4`, `DS-1`, `DS-4`; turn `M4_HARD` green (`built`) in `docs/DESIGN.md` §8; update `docs/SESSION_HANDOFF.md`.
+- [x] ✅ **M4.4 Integration**: Wire `SqliteSessionStore`, `ReplayController`, `ws-auth.ts`, `worktree-gc.ts`, read-only boot + drain hooks into `server/src/index.ts` and `ahp/server.ts`, and mount `SelfModBanner.tsx` in `client/src/App.tsx`.
+- [x] ✅ **Demoable Piece**: `npm run demo:p2-phase-b` runs the supervised PR Assistant demonstrating: (1) broken self-mod edit rejected/rolled back while preserving SQLite state; (2) valid self-mod edit swapping cleanly with `lastSeenSeq` delta replay.
+- [x] ✅ **North Star Review, Diagram Update & Handoff**: Audit against `project-2` §5 and `SEC-2`, `SEC-4`, `DS-1`, `DS-4`; turn `M4_HARD` green (`built`) in `docs/DESIGN.md` §8; update `docs/SESSION_HANDOFF.md`.
 
 ---
 

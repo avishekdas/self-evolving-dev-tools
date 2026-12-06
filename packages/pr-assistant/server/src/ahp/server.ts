@@ -14,6 +14,11 @@ import {
 } from "@self-evolving/pr-assistant-shared";
 import type { SessionEventBus, SessionStore } from "../types.js";
 import {
+  capClientToolOutput,
+  validateClientToolInvocation,
+} from "../security/ws-auth.js";
+import { SessionNotFoundError, subscribeWithReplay } from "./replay.js";
+import {
   AHP_PROTOCOL_VERSION,
   AHP_SUPPORTED_CHANNELS,
   INTERNAL_ERROR,
@@ -65,6 +70,8 @@ export interface AhpServerOptions {
   maxQueuedMessages?: number;
   /** Maximum characters returned from an untrusted client tool call (SEC-4, default: 12_000). */
   maxToolOutputChars?: number;
+  /** Optional allowlist of tunneled `client.<tool>` names (SEC-4). */
+  allowedClientTools?: string[];
   /** Default timeout in ms for server-initiated client tool invocations (default: 15_000). */
   defaultToolTimeoutMs?: number;
   /** Optional send seam for deterministic backpressure testing. */
@@ -94,6 +101,7 @@ export class AhpServer {
   private readonly onPrompt?: AhpServerOptions["onPrompt"];
   private readonly maxQueuedMessages: number;
   private readonly maxToolOutputChars: number;
+  private readonly allowedClientTools?: readonly string[];
   private readonly defaultToolTimeoutMs: number;
   private readonly sendImpl: AhpSendImpl;
 
@@ -107,6 +115,7 @@ export class AhpServer {
     this.onPrompt = options.onPrompt;
     this.maxQueuedMessages = Math.max(1, options.maxQueuedMessages ?? 100);
     this.maxToolOutputChars = Math.max(1, options.maxToolOutputChars ?? 12_000);
+    this.allowedClientTools = options.allowedClientTools;
     this.defaultToolTimeoutMs = options.defaultToolTimeoutMs ?? 15_000;
     this.sendImpl =
       options.sendImpl ??
@@ -221,6 +230,10 @@ export class AhpServer {
     timeoutMs?: number
   ): Promise<string> {
     const namespaced = namespaceClientToolName(toolName);
+    const guard = validateClientToolInvocation(namespaced, this.allowedClientTools);
+    if (!guard.ok) {
+      throw new Error(guard.reason);
+    }
     const target = this.findClientForTool(sessionIdOrClientId, namespaced);
     if (!target) {
       throw new Error(
@@ -260,7 +273,7 @@ export class AhpServer {
         ? rawResult
         : JSON.stringify(rawResult ?? null);
 
-    return capToolOutput(stringified, this.maxToolOutputChars);
+    return capClientToolOutput(stringified, this.maxToolOutputChars).text;
   }
 
   private findClientForTool(
@@ -513,37 +526,75 @@ export class AhpServer {
             "sessions/subscribe requires a valid ahp-session:/<id> channel or params.sessionId"
           );
         }
-        const snap = this.store.getSnapshot(sessionId);
-        if (!snap) {
-          throw new JsonRpcMethodError(
-            INVALID_PARAMS,
-            `Session not found: ${sessionId}`
-          );
+
+        const rawLastSeen = req.params?.lastSeenSeq;
+        const lastSeenSeq =
+          typeof rawLastSeen === "number" && Number.isInteger(rawLastSeen) && rawLastSeen >= 0
+            ? rawLastSeen
+            : undefined;
+        const rawLastBoot = req.params?.lastBootId;
+        const lastBootId = typeof rawLastBoot === "string" ? rawLastBoot : undefined;
+
+        const existingUnsub = client.subscriptions.get(sessionId);
+        if (existingUnsub) {
+          existingUnsub();
+          client.subscriptions.delete(sessionId);
         }
 
-        if (!client.subscriptions.has(sessionId)) {
-          const unsub = this.bus.subscribe(sessionId, (sequenced) => {
-            this.enqueueSend(
-              client,
-              makeJsonRpcNotification(
-                "session/event",
-                {
-                  serverBootId: this.bus.serverBootId,
-                  ...sequenced,
-                },
-                buildAhpChannel({ kind: "session", sessionId })
-              )
-            );
+        let snapshotResult: ReturnType<SessionStore["getSnapshot"]> = null;
+        try {
+          const sub = subscribeWithReplay({
+            sessionId,
+            store: this.store,
+            bus: this.bus,
+            lastSeenSeq,
+            lastBootId,
+            onDelivery: (delivery) => {
+              if (delivery.type === "snapshot") {
+                snapshotResult = {
+                  snapshot: delivery.snapshot,
+                  snapshotSeq: delivery.snapshotSeq,
+                  minRetainedSeq: delivery.minRetainedSeq,
+                };
+              } else if (delivery.type === "event") {
+                this.enqueueSend(
+                  client,
+                  makeJsonRpcNotification(
+                    "session/event",
+                    {
+                      serverBootId: delivery.serverBootId,
+                      ...delivery.event,
+                    },
+                    buildAhpChannel({ kind: "session", sessionId })
+                  )
+                );
+              }
+            },
           });
-          client.subscriptions.set(sessionId, unsub);
-        }
 
-        return {
-          serverBootId: this.bus.serverBootId,
-          snapshot: snap.snapshot,
-          snapshotSeq: snap.snapshotSeq,
-          minRetainedSeq: snap.minRetainedSeq,
-        };
+          client.subscriptions.set(sessionId, sub.unsubscribe);
+          const snap = snapshotResult ?? this.store.getSnapshot(sessionId);
+          if (!snap) {
+            throw new SessionNotFoundError(sessionId);
+          }
+
+          return {
+            serverBootId: this.bus.serverBootId,
+            snapshot: snap.snapshot,
+            snapshotSeq: sub.snapshotSeq,
+            minRetainedSeq: sub.minRetainedSeq,
+            mode: sub.mode,
+            replayedCount: sub.replayedCount,
+          };
+        } catch (err) {
+          if (err instanceof SessionNotFoundError) {
+            throw new JsonRpcMethodError(
+              INVALID_PARAMS,
+              `Session not found: ${sessionId}`
+            );
+          }
+          throw err;
+        }
       }
 
       case "sessions/unsubscribe": {
@@ -663,15 +714,4 @@ class JsonRpcMethodError extends Error {
     this.code = code;
     this.data = data;
   }
-}
-
-function capToolOutput(output: string, maxChars: number): string {
-  if (output.length <= maxChars) {
-    return output;
-  }
-  const suffix = "...[truncated]";
-  if (maxChars <= suffix.length) {
-    return output.slice(0, maxChars);
-  }
-  return output.slice(0, maxChars - suffix.length) + suffix;
 }

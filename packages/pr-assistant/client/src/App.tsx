@@ -6,6 +6,7 @@ import type {
 import { ArchitectureDiagram } from "./ArchitectureDiagram.js";
 import { ChatPanel } from "./ChatPanel.js";
 import { ChecklistSidebar } from "./ChecklistSidebar.js";
+import { SelfModBanner } from "./SelfModBanner.js";
 import {
   PrAssistantWsClient,
   registerHmrDispose,
@@ -108,6 +109,7 @@ export function App() {
   const [activeTool, setActiveTool] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [pendingSelfModConfirm, setPendingSelfModConfirm] = useState(false);
+  const [selfModDetail, setSelfModDetail] = useState<string | undefined>(undefined);
 
   const clientRef = useRef<PrAssistantWsClient | null>(null);
 
@@ -138,6 +140,9 @@ export function App() {
         if (event.type === "tool_activity") {
           setActiveTool(event.phase === "start" ? event.toolName : null);
           return;
+        }
+        if (event.type === "self_mod_status") {
+          setSelfModDetail(event.detail);
         }
         setSnapshot((prev) => applySessionEvent(prev, event));
       },
@@ -362,6 +367,21 @@ export function App() {
           </div>
         </div>
       ) : null}
+
+      {/* Transactional Self-Mod Lifecycle Banner */}
+      <SelfModBanner
+        status={snapshot.selfModStatus}
+        enabled={snapshot.selfModEnabled}
+        detail={selfModDetail}
+        onDismiss={() => {
+          setSelfModDetail(undefined);
+          setSnapshot((prev) =>
+            prev.selfModStatus === "rolled_back"
+              ? { ...prev, selfModStatus: "idle" }
+              : prev
+          );
+        }}
+      />
 
       {errorBanner ? (
         <div

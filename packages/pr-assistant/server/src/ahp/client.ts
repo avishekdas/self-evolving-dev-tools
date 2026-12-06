@@ -39,6 +39,12 @@ export interface AhpSubscribeResult {
   snapshot: SessionSnapshot;
   snapshotSeq: number;
   minRetainedSeq: number;
+  mode?: "delta" | "snapshot";
+  replayedCount?: number;
+}
+
+export interface AhpClientOptions {
+  headers?: Record<string, string>;
 }
 
 export interface AhpUnsubscribeResult {
@@ -85,6 +91,7 @@ interface PendingRequest {
 
 export class AhpClient {
   private readonly url: string;
+  private readonly headers?: Record<string, string>;
   private ws: WebSocket | null = null;
   private nextRequestId = 1;
   private readonly pendingRequests = new Map<string, PendingRequest>();
@@ -96,8 +103,9 @@ export class AhpClient {
   >();
   private toolHandler: AhpClientToolHandler | null = null;
 
-  constructor(url: string) {
+  constructor(url: string, options?: AhpClientOptions) {
     this.url = url;
+    this.headers = options?.headers;
   }
 
   async connect(): Promise<void> {
@@ -105,7 +113,9 @@ export class AhpClient {
       return;
     }
 
-    const ws = new WebSocket(this.url);
+    const ws = this.headers
+      ? new WebSocket(this.url, { headers: this.headers })
+      : new WebSocket(this.url);
     this.ws = ws;
 
     await new Promise<void>((resolve, reject) => {
