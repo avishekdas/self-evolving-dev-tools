@@ -353,8 +353,8 @@ flowchart TB
     classDef built fill:#166534,stroke:#22c55e,color:#ffffff
     classDef external fill:#0f172a,stroke:#475569,stroke-dasharray: 5 5,color:#94a3b8
 
-    class M0_TYPES,M0_ADAPTERS,M0_RESIL,M0_PROTO,M1_AGENT,M2_HARD built
-    class M3_CLIENT,M3_SERVER,M4_HARD,M5_CLIENT,M5_SERVER,M6_HARD planned
+    class M0_TYPES,M0_ADAPTERS,M0_RESIL,M0_PROTO,M1_AGENT,M2_HARD,M3_CLIENT,M3_SERVER built
+    class M4_HARD,M5_CLIENT,M5_SERVER,M6_HARD planned
     class LLMS,GIT,STORAGE,VSCODE external
 ```
 

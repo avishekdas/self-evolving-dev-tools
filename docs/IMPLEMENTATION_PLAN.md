@@ -123,25 +123,25 @@ flowchart LR
 **Goal**: Build the interactive React + `elkjs` PR Review Assistant, `git worktree` isolation, self-hosting/self-modifying loop, and spec-aligned AHP WebSocket server + secondary test client.
 
 ### Sequential Contracts
-- [ ] **M3.0 (Shared Contracts & Scaffold)**: Create `packages/pr-assistant/shared` (browser-safe Zod schemas for `DiagramNode`, `DiagramEdge`, `ChecklistState`, `/ws` messages, AHP JSON-RPC 2.0 envelopes + tests), plus `server/package.json`, `server/tsconfig.json`, `server/src/types.ts` (`SessionStore`, `SessionEventBus` interfaces), and `client/package.json`, `client/tsconfig.json`, `client/vite.config.ts`. Verify `npm run typecheck`.
+- [x] ✅ **M3.0 (Shared Contracts & Scaffold)**: Create `packages/pr-assistant/shared` (browser-safe Zod schemas for `DiagramNode`, `DiagramEdge`, `ChecklistState`, `/ws` messages, AHP JSON-RPC 2.0 envelopes + tests), plus `server/package.json`, `server/tsconfig.json`, `server/src/types.ts` (`SessionStore`, `SessionEventBus` interfaces), and `client/package.json`, `client/tsconfig.json`, `client/vite.config.ts`. Verify `npm run typecheck`.
 
 ### Parallel Lanes (100% Disjoint)
-- [ ] **Lane A — Git Worktrees, GitHub Fetch & Review Tools** (`packages/pr-assistant/server/src/worktree.ts`, `github.ts`, `review-tools.ts`):
+- [x] ✅ **Lane A — Git Worktrees, GitHub Fetch & Review Tools** (`packages/pr-assistant/server/src/worktree.ts`, `github.ts`, `review-tools.ts`):
   - *TDD*: `test/worktree.test.ts` (temp bare repo with `-c commit.gpgsign=false`, PR number `/^\d+$/` validation, serialized git queue, ref-counted leases, startup `git worktree prune`), `test/github.test.ts` (local fixture + mocked REST), `test/review-tools.test.ts` (`update_diagram`, `update_checklist`, `inspect_diff`, explicit self-mod confirmation guard).
   - *Impl*: `worktree.ts`, `github.ts`, `review-tools.ts`.
-- [ ] **Lane B — Session Bus, AHP Server & Secondary AHP Client** (`packages/pr-assistant/server/src/session-store.ts`, `ahp/protocol.ts`, `ahp/server.ts`, `ahp/client.ts`):
+- [x] ✅ **Lane B — Session Bus, AHP Server & Secondary AHP Client** (`packages/pr-assistant/server/src/session-store.ts`, `ahp/protocol.ts`, `ahp/server.ts`, `ahp/client.ts`):
   - *TDD*: `test/ahp.test.ts` (channel URI routing `ahp-root://`, `ahp-session:/<id>`, `sessions/list|subscribe|prompt`, bidirectional `client.<tool>` tunneling, multi-client broadcast sync on ephemeral port `0`, `serverBootId` handshake, bounded per-socket send queue eviction per `DS-1`).
   - *Impl*: In-memory `SessionStore`, `SessionEventBus`, AHP server, and secondary CLI/test client.
-- [ ] **Lane C — React + `elkjs` Frontend** (`packages/pr-assistant/client/src/*`):
+- [x] ✅ **Lane C — React + `elkjs` Frontend** (`packages/pr-assistant/client/src/*`):
   - *TDD*: `test/ArchitectureDiagram.test.tsx` (nodes, nested children with `elk.padding`, `edge.sections` `<path>`s + arrowheads + 12px click hit-targets, `e.stopPropagation()`, selection reconciliation, cancellation guard), `test/ChecklistSidebar.test.tsx` (green/red/slate badges), `test/ChatPanel.test.tsx` (preserves unsent draft across external AHP updates per `FE-1`), `test/ws-client.test.ts` (`serverBootId` snapshot reset, reconnect, `import.meta.hot.dispose`).
   - *Impl*: `ArchitectureDiagram.tsx`, `ChecklistSidebar.tsx`, `ChatPanel.tsx`, `ws-client.ts`, `App.tsx`.
 
 > **Intra-Milestone ~60% Handoff Checkpoint**: Safe pause after Lanes A, B, and C unit tests are green, before `M3.4`.
 
 ### Integration, Demo & Gate
-- [ ] **M3.4 Integration**: Implement `packages/pr-assistant/server/src/index.ts` (`127.0.0.1:3001`, `/ws`, `/ahp`, `/healthz`) wiring Lanes A & B, plus end-to-end integration test.
-- [ ] **Demoable Piece**: `npm run demo:p2-phase-a` boots the server on a local bare-repo PR fixture + Vite client + scripted secondary AHP client showing interactive ELK diagram drill-down, live self-mod HMR tweak, and real-time multi-client checklist sync (also connectable from VS Code).
-- [ ] **North Star Review, Diagram Update & Handoff**: Compare against `project-2` §§1–4 and `FE-1`; turn `M3_CLIENT,M3_SERVER` green (`built`) in `docs/DESIGN.md` §8; update `docs/SESSION_HANDOFF.md`.
+- [x] ✅ **M3.4 Integration**: Implement `packages/pr-assistant/server/src/index.ts` (`127.0.0.1:3001`, `/ws`, `/ahp`, `/healthz`) wiring Lanes A & B, plus end-to-end integration test.
+- [x] ✅ **Demoable Piece**: `npm run demo:p2-phase-a` boots the server on a local bare-repo PR fixture + Vite client + scripted secondary AHP client showing interactive ELK diagram drill-down, live self-mod HMR tweak, and real-time multi-client checklist sync (also connectable from VS Code).
+- [x] ✅ **North Star Review, Diagram Update & Handoff**: Compare against `project-2` §§1–4 and `FE-1`; turn `M3_CLIENT,M3_SERVER` green (`built`) in `docs/DESIGN.md` §8; update `docs/SESSION_HANDOFF.md`.
 
 ---
 

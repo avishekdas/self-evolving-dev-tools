@@ -1,0 +1,16 @@
+{
+  "extends": "../../../tsconfig.client.json",
+  "compilerOptions": {
+    "composite": true,
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "rootDir": "src",
+    "outDir": "dist",
+    "types": ["vite/client"]
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  "references": [
+    { "path": "../../core" },
+    { "path": "../shared" }
+  ]
+}

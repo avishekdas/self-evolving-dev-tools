@@ -1,0 +1,26 @@
+{
+  "name": "@self-evolving/pr-assistant-server",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --noEmit",
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@self-evolving/core": "*",
+    "@self-evolving/agent-harness": "*",
+    "@self-evolving/pr-assistant-shared": "*",
+    "ws": "^8.18.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.14"
+  }
+}
