@@ -11,7 +11,8 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --noEmit",
-    "repl": "tsx src/repl.ts"
+    "repl": "tsx src/repl.ts",
+    "eval": "tsx src/eval/run-eval.ts"
   },
   "dependencies": {
     "@self-evolving/core": "*",

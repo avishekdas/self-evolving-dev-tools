@@ -4,9 +4,12 @@ import type {
   AnyToolDefinition,
   Message,
   ModelProvider,
+  OutputGuard,
   TokenUsage,
   ToolCall,
 } from "@self-evolving/core";
+import type { BackgroundCompactionManager } from "./hardening/background-compaction.js";
+import type { SessionLog } from "./hardening/session-log.js";
 import type { AgentOptions, CompactionStrategy } from "./types.js";
 
 const DEFAULT_SYSTEM_PROMPT = "do good please";
@@ -27,9 +30,13 @@ export class Agent implements AgentSession {
   private readonly maxToolIterations: number;
   private readonly maxContextTokens?: number;
   private readonly compaction?: CompactionStrategy;
+  private readonly backgroundCompaction?: BackgroundCompactionManager;
+  private readonly outputGuard?: OutputGuard;
+  private readonly sessionLog?: SessionLog;
 
   private messages: Message[];
   private activeAbortController: AbortController | null = null;
+  private lastInputTokens?: number;
 
   constructor(options: AgentOptions) {
     this.provider = options.provider;
@@ -39,9 +46,16 @@ export class Agent implements AgentSession {
     this.maxToolIterations = options.maxToolIterations ?? DEFAULT_MAX_TOOL_ITERATIONS;
     this.maxContextTokens = options.maxContextTokens;
     this.compaction = options.compaction;
+    this.backgroundCompaction = options.backgroundCompaction;
+    this.outputGuard = options.outputGuard;
+    this.sessionLog = options.sessionLog;
 
-    const systemPrompt = options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
-    this.messages = [{ role: "system", content: systemPrompt }];
+    if (options.initialMessages && options.initialMessages.length > 0) {
+      this.messages = options.initialMessages.map((msg) => structuredClone(msg));
+    } else {
+      const systemPrompt = options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
+      this.messages = [{ role: "system", content: systemPrompt }];
+    }
   }
 
   public getHistory(): readonly Message[] {
@@ -50,6 +64,7 @@ export class Agent implements AgentSession {
 
   public abort(): void {
     this.activeAbortController?.abort();
+    this.backgroundCompaction?.abort();
   }
 
   public async runTurn(userInput: string): Promise<string> {
@@ -60,6 +75,13 @@ export class Agent implements AgentSession {
       }
     }
     return finalContent;
+  }
+
+  private async appendMessage(message: Message): Promise<void> {
+    this.messages.push(message);
+    if (this.sessionLog) {
+      await this.sessionLog.append(message);
+    }
   }
 
   public async *send(
@@ -84,10 +106,57 @@ export class Agent implements AgentSession {
 
     try {
       const signal = controller.signal;
-      this.messages.push({ role: "user", content: userInput });
+
+      // Apply any completed background compaction atomically at turn boundary (CAS-guarded)
+      if (this.backgroundCompaction) {
+        const swap = this.backgroundCompaction.applyPendingSwap(this.messages);
+        if (swap.applied) {
+          this.messages = [...swap.messages];
+          if (this.sessionLog) {
+            await this.sessionLog.rewrite(this.messages);
+          }
+          yield {
+            type: "compaction",
+            beforeTokens: swap.beforeTokens ?? 0,
+            afterTokens: swap.afterTokens ?? 0,
+            strategy: "background-swap",
+          };
+        }
+      }
+
+      await this.appendMessage({ role: "user", content: userInput });
 
       for (let iteration = 0; iteration < this.maxToolIterations; iteration++) {
-        if (this.compaction && this.maxContextTokens !== undefined) {
+        if (this.backgroundCompaction && this.maxContextTokens !== undefined) {
+          if (
+            this.backgroundCompaction.shouldRunHardCompaction(
+              this.messages,
+              this.maxContextTokens,
+              this.lastInputTokens
+            )
+          ) {
+            const hardResult = await this.backgroundCompaction.runHardCompaction(this.messages, {
+              provider: this.provider,
+              maxContextTokens: this.maxContextTokens,
+              model: this.model,
+              inputTokens: this.lastInputTokens,
+              signal,
+            });
+            if (hardResult.compacted) {
+              this.messages = [...hardResult.messages];
+              this.lastInputTokens = undefined;
+              if (this.sessionLog) {
+                await this.sessionLog.rewrite(this.messages);
+              }
+              yield {
+                type: "compaction",
+                beforeTokens: hardResult.beforeTokens,
+                afterTokens: hardResult.afterTokens,
+                strategy: hardResult.strategy,
+              };
+            }
+          }
+        } else if (this.compaction && this.maxContextTokens !== undefined) {
           const compactResult = await this.compaction.compact(this.messages, {
             provider: this.provider,
             maxContextTokens: this.maxContextTokens,
@@ -96,6 +165,9 @@ export class Agent implements AgentSession {
           });
           if (compactResult.compacted) {
             this.messages = [...compactResult.messages];
+            if (this.sessionLog) {
+              await this.sessionLog.rewrite(this.messages);
+            }
             yield {
               type: "compaction",
               beforeTokens: compactResult.beforeTokens,
@@ -127,6 +199,10 @@ export class Agent implements AgentSession {
           }
         }
 
+        if (finalUsage?.inputTokens !== undefined) {
+          this.lastInputTokens = finalUsage.inputTokens;
+        }
+
         const content = finalContent ?? streamedText;
         const toolCalls = finalToolCalls ?? streamedToolCalls;
 
@@ -134,9 +210,19 @@ export class Agent implements AgentSession {
           toolCalls.length > 0
             ? { role: "assistant", content, toolCalls }
             : { role: "assistant", content };
-        this.messages.push(assistantMessage);
+        await this.appendMessage(assistantMessage);
 
         if (toolCalls.length === 0) {
+          if (this.backgroundCompaction && this.maxContextTokens !== undefined) {
+            this.backgroundCompaction.maybeScheduleBackground(this.messages, {
+              provider: this.provider,
+              maxContextTokens: this.maxContextTokens,
+              model: this.model,
+              inputTokens: finalUsage?.inputTokens,
+              signal,
+            });
+          }
+
           yield {
             type: "done",
             content,
@@ -158,7 +244,7 @@ export class Agent implements AgentSession {
             result: outcome.result,
             isError: outcome.isError,
           };
-          this.messages.push({
+          await this.appendMessage({
             role: "tool",
             toolCallId: outcome.call.id,
             content: outcome.result,
@@ -221,7 +307,10 @@ export class Agent implements AgentSession {
     }
 
     try {
-      const result = await tool.executeRaw(call.arguments);
+      const rawResult = await tool.executeRaw(call.arguments);
+      const result = this.outputGuard
+        ? (await this.outputGuard.guard(call.id, rawResult)).content
+        : rawResult;
       return {
         call,
         result,

@@ -99,22 +99,22 @@ flowchart LR
 **Goal**: Harden every Project 1 subsystem per `project-1` §5 and the Security/Protocols Council reviews.
 
 ### Parallel Lanes (100% Disjoint — Purely Additive Modules, Zero Wiring)
-- [ ] **Lane A — Path Jail, Command Policy & Approval Gate** (`packages/core/src/hardening/path-jail.ts`, `packages/core/src/hardening/approval.ts`, `packages/agent-harness/src/hardening/command-policy.ts`):
+- [x] ✅ **Lane A — Path Jail, Command Policy & Approval Gate** (`packages/core/src/hardening/path-jail.ts`, `packages/core/src/hardening/approval.ts`, `packages/agent-harness/src/hardening/command-policy.ts`):
   - *TDD*: `test/path-jail.test.ts` (traversal `../`, escaping & **dangling symlinks**, protected paths `.git/`, `.env`, `memories.txt`), `test/command-policy.test.ts` (metacharacter chaining `&&`/`;`/`$()`, `git -c` & `find -exec` safe-flag rejection per `SEC-3`, `execFile` read-only allowlist, allowlist-only env scrubbing), `test/approval.test.ts` (serialized prompts, create + overwrite + `store_memory` gating).
   - *Impl*: All three standalone modules.
-- [ ] **Lane B — Output Guard, JSONL Persistence & Optimistic File Locks** (`packages/core/src/hardening/output-guard.ts`, `packages/agent-harness/src/hardening/session-log.ts`, `packages/agent-harness/src/hardening/file-locks.ts`):
+- [x] ✅ **Lane B — Output Guard, JSONL Persistence & Optimistic File Locks** (`packages/core/src/hardening/output-guard.ts`, `packages/agent-harness/src/hardening/session-log.ts`, `packages/agent-harness/src/hardening/file-locks.ts`):
   - *TDD*: `test/output-guard.test.ts` (spill >12k chars to `.agent-tmp/tool-<id>.log`, head/tail + `read_file` range follow-up), `test/session-log.test.ts` (mutex serialization, trailing torn-line crash recovery, `tmp + fsync + rename` compaction rewrite), `test/file-locks.test.ts` (`wx` new-file conflict, external edit SHA-256 mismatch, `CONFLICT_DELETED`, per-path mutex, sequential self-edit update).
   - *Impl*: All three standalone modules.
-- [ ] **Lane C — Background Compaction, Token-Budgeted Memory & Sub-Agent Ceiling** (`packages/agent-harness/src/hardening/background-compaction.ts`, `src/hardening/memory-retriever.ts`, `src/hardening/scoped-subagent.ts`):
+- [x] ✅ **Lane C — Background Compaction, Token-Budgeted Memory & Sub-Agent Ceiling** (`packages/agent-harness/src/hardening/background-compaction.ts`, `src/hardening/memory-retriever.ts`, `src/hardening/scoped-subagent.ts`):
   - *TDD*: `test/background-compaction.test.ts` (`historyEpoch` CAS rejecting stale swap after hard compaction, tool-group boundary alignment, 75%/92% watermarks, abort on shutdown), `test/memory-budget.test.ts` (token-budgeted retrieval), `test/subagent-ceiling.test.ts` (host-enforced non-escalatable `read-only` ceiling).
   - *Impl*: All three standalone modules.
 
 > **Intra-Milestone ~60% Handoff Checkpoint**: Safe pause after Lanes A, B, and C unit tests are green, before `M2.4`.
 
 ### Integration, Demo & Gate
-- [ ] **M2.4 Integration**: Export hardening primitives from `packages/core/src/index.ts`; wire Phase B modules into `core-tools.ts`, `memory.ts`, `subagent.ts`, `agent.ts`, and `repl.ts`; build repeatable `packages/agent-harness/src/eval/` benchmark suite.
-- [ ] **Demoable Piece**: `npm run demo:p1-phase-b` (hardened CLI walkthrough) + `npm run eval -w @self-evolving/agent-harness` passing all security, conflict, compaction, and multi-step benchmarks.
-- [ ] **North Star Review, Diagram Update & Handoff**: Audit against `project-1` §5 and `DESIGN_REVIEW.md` (`SEC-3`, `SEC-5`, `DS-2`, `AR-4`); turn `M2_HARD` green (`built`) in `docs/DESIGN.md` §8; update `docs/SESSION_HANDOFF.md`.
+- [x] ✅ **M2.4 Integration**: Export hardening primitives from `packages/core/src/index.ts`; wire Phase B modules into `core-tools.ts`, `memory.ts`, `subagent.ts`, `agent.ts`, and `repl.ts`; build repeatable `packages/agent-harness/src/eval/` benchmark suite.
+- [x] ✅ **Demoable Piece**: `npm run demo:p1-phase-b` (hardened CLI walkthrough) + `npm run eval -w @self-evolving/agent-harness` passing all security, conflict, compaction, and multi-step benchmarks.
+- [x] ✅ **North Star Review, Diagram Update & Handoff**: Audit against `project-1` §5 and `DESIGN_REVIEW.md` (`SEC-3`, `SEC-5`, `DS-2`, `AR-4`); turn `M2_HARD` green (`built`) in `docs/DESIGN.md` §8; update `docs/SESSION_HANDOFF.md`.
 
 ---
 

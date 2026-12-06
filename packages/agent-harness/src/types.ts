@@ -3,7 +3,10 @@ import type {
   AnyToolDefinition,
   Message,
   ModelProvider,
+  OutputGuard,
 } from "@self-evolving/core";
+import type { BackgroundCompactionManager } from "./hardening/background-compaction.js";
+import type { SessionLog } from "./hardening/session-log.js";
 
 export type CompactionMode = "none" | "naive" | "summarize";
 
@@ -32,10 +35,14 @@ export interface AgentOptions {
   provider: ModelProvider;
   tools?: readonly AnyToolDefinition[];
   systemPrompt?: string;
+  initialMessages?: readonly Message[];
   model?: string;
   maxToolIterations?: number;
   maxContextTokens?: number;
   compaction?: CompactionStrategy;
+  backgroundCompaction?: BackgroundCompactionManager;
+  outputGuard?: OutputGuard;
+  sessionLog?: SessionLog;
 }
 
 export interface SubagentSessionConfig {

@@ -3,9 +3,24 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { defineTool, type AnyToolDefinition } from "@self-evolving/core";
+import {
+  defineTool,
+  type AnyToolDefinition,
+  type ApprovalGate,
+  type PathJail,
+} from "@self-evolving/core";
+import type { PolicyCommandRunner } from "../hardening/command-policy.js";
+import type { FileLockTracker } from "../hardening/file-locks.js";
 
 const execAsync = promisify(exec);
+
+export interface CoreToolsOptions {
+  pathJail?: PathJail;
+  fileLocks?: FileLockTracker;
+  approvalGate?: ApprovalGate;
+  commandRunner?: PolicyCommandRunner;
+  requireReadBeforeWrite?: boolean;
+}
 
 function formatCommandOutput(stdout?: string, stderr?: string): string {
   const parts = [stdout, stderr]
@@ -14,11 +29,27 @@ function formatCommandOutput(stdout?: string, stderr?: string): string {
   return parts.length > 0 ? parts.join("\n") : "(no output)";
 }
 
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.stat(filePath);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return false;
+    }
+    throw err;
+  }
+}
+
 /**
  * Creates the core workspace tools (`read_file`, `write_file`, `shell`)
- * bound to a given `workspaceDir`.
+ * bound to a given `workspaceDir`. When `options` are provided, enforces
+ * Phase B hardening (PathJail, FileLockTracker, ApprovalGate, PolicyCommandRunner).
  */
-export function createCoreTools(workspaceDir: string): AnyToolDefinition[] {
+export function createCoreTools(
+  workspaceDir: string,
+  options?: CoreToolsOptions
+): AnyToolDefinition[] {
   const readFileTool = defineTool({
     name: "read_file",
     description:
@@ -30,10 +61,28 @@ export function createCoreTools(workspaceDir: string): AnyToolDefinition[] {
       endLine: z.number().int().positive().optional(),
     }),
     async execute({ path: filePath, startLine, endLine }) {
-      const resolvedPath = path.resolve(workspaceDir, filePath);
+      let resolvedPath: string;
+      try {
+        resolvedPath = options?.pathJail
+          ? await options.pathJail.resolveRead(filePath)
+          : path.resolve(workspaceDir, filePath);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const code = err && typeof err === "object" && "code" in err ? `[${String(err.code)}] ` : "";
+        return `Error reading file "${filePath}": ${code}${message}`;
+      }
+
       let content: string;
       try {
-        content = await fs.readFile(resolvedPath, "utf8");
+        if (options?.fileLocks) {
+          const readRes = await options.fileLocks.recordRead(resolvedPath);
+          if (!readRes.exists) {
+            return `Error reading file "${filePath}": ENOENT: no such file or directory`;
+          }
+          content = readRes.content ?? "";
+        } else {
+          content = await fs.readFile(resolvedPath, "utf8");
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         return `Error reading file "${filePath}": ${message}`;
@@ -68,10 +117,46 @@ export function createCoreTools(workspaceDir: string): AnyToolDefinition[] {
       content: z.string(),
     }),
     async execute({ path: filePath, content }) {
-      const resolvedPath = path.resolve(workspaceDir, filePath);
-      await fs.mkdir(path.dirname(resolvedPath), { recursive: true });
-      await fs.writeFile(resolvedPath, content, "utf8");
-      return `Wrote ${resolvedPath}`;
+      let resolvedPath: string;
+      try {
+        resolvedPath = options?.pathJail
+          ? await options.pathJail.resolveWrite(filePath)
+          : path.resolve(workspaceDir, filePath);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const code = err && typeof err === "object" && "code" in err ? `[${String(err.code)}] ` : "";
+        return `Error writing file "${filePath}": ${code}${message}`;
+      }
+
+      if (options?.approvalGate) {
+        const exists = await fileExists(resolvedPath);
+        const decision = await options.approvalGate.requestApproval({
+          toolName: "write_file",
+          action: exists ? "overwrite_file" : "create_file",
+          args: { path: filePath, bytes: content.length },
+          riskLevel: exists ? "medium" : "medium",
+          summary: exists ? `Overwrite existing file ${filePath}` : `Create new file ${filePath}`,
+        });
+        if (!decision.approved) {
+          return `Error writing file "${filePath}": Approval denied (${decision.reason ?? "denied"})`;
+        }
+      }
+
+      try {
+        await fs.mkdir(path.dirname(resolvedPath), { recursive: true });
+        if (options?.fileLocks) {
+          await options.fileLocks.writeLocked(resolvedPath, content, {
+            requireRead: options.requireReadBeforeWrite ?? true,
+          });
+        } else {
+          await fs.writeFile(resolvedPath, content, "utf8");
+        }
+        return `Wrote ${resolvedPath}`;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const code = err && typeof err === "object" && "code" in err ? `[${String(err.code)}] ` : "";
+        return `Error writing file "${filePath}": ${code}${message}`;
+      }
     },
   });
 
@@ -84,6 +169,20 @@ export function createCoreTools(workspaceDir: string): AnyToolDefinition[] {
       command: z.string().min(1),
     }),
     async execute({ command }) {
+      if (options?.commandRunner) {
+        try {
+          const result = await options.commandRunner.run(command, {
+            cwd: workspaceDir,
+          });
+          return formatCommandOutput(result.stdout, result.stderr);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const code =
+            err && typeof err === "object" && "code" in err ? `[${String(err.code)}] ` : "";
+          return `Error executing command "${command}": ${code}${message}`;
+        }
+      }
+
       try {
         const { stdout, stderr } = await execAsync(command, {
           cwd: workspaceDir,

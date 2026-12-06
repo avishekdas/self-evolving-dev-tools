@@ -9,3 +9,6 @@ export * from "./adapters/anthropic.js";
 export * from "./adapters/gemini.js";
 export * from "./adapters/copilot-sdk.js";
 export * from "./factory.js";
+export * from "./hardening/path-jail.js";
+export * from "./hardening/approval.js";
+export * from "./hardening/output-guard.js";

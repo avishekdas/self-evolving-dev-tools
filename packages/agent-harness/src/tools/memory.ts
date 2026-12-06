@@ -1,9 +1,18 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
-import { defineTool, type AnyToolDefinition } from "@self-evolving/core";
+import { defineTool, type AnyToolDefinition, type ApprovalGate } from "@self-evolving/core";
+import { formatMemoryEntry } from "../hardening/memory-retriever.js";
 
-export function createMemoryTool(memoryFilePath: string): AnyToolDefinition {
+export interface MemoryToolOptions {
+  approvalGate?: ApprovalGate;
+  timestamped?: boolean;
+}
+
+export function createMemoryTool(
+  memoryFilePath: string,
+  options?: MemoryToolOptions
+): AnyToolDefinition {
   return defineTool({
     name: "store_memory",
     description: "Persist an important fact to the agent's long-term memory file.",
@@ -13,8 +22,22 @@ export function createMemoryTool(memoryFilePath: string): AnyToolDefinition {
     }),
     async execute({ fact }) {
       const trimmed = fact.trim();
+      if (options?.approvalGate) {
+        const decision = await options.approvalGate.requestApproval({
+          toolName: "store_memory",
+          action: "store_memory",
+          args: { fact: trimmed },
+          riskLevel: "medium",
+          summary: `Store memory: ${trimmed}`,
+        });
+        if (!decision.approved) {
+          return `Error storing memory: Approval denied (${decision.reason ?? "denied"})`;
+        }
+      }
+
       await fs.mkdir(path.dirname(memoryFilePath), { recursive: true });
-      await fs.appendFile(memoryFilePath, `${trimmed}\n`, "utf8");
+      const line = options?.timestamped ? formatMemoryEntry(trimmed) : trimmed;
+      await fs.appendFile(memoryFilePath, `${line}\n`, "utf8");
       return `Stored memory: ${trimmed}`;
     },
   });

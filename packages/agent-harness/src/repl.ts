@@ -1,9 +1,29 @@
+import * as crypto from "node:crypto";
 import * as path from "node:path";
 import * as readline from "node:readline/promises";
 import { stdin as defaultInput, stdout as defaultOutput } from "node:process";
-import { createModelProviderFromEnv, type ModelProvider } from "@self-evolving/core";
+import {
+  ApprovalGate,
+  OutputGuard,
+  PathJail,
+  createAutoApproveGate,
+  createModelProviderFromEnv,
+  type ModelProvider,
+} from "@self-evolving/core";
 import { Agent } from "./agent.js";
 import { createCompactionStrategy } from "./compaction.js";
+import { BackgroundCompactionManager } from "./hardening/background-compaction.js";
+import {
+  PolicyCommandRunner,
+  type CommandExecutor,
+} from "./hardening/command-policy.js";
+import { FileLockTracker } from "./hardening/file-locks.js";
+import { buildBudgetedSystemPrompt } from "./hardening/memory-retriever.js";
+import {
+  createScopedSubagentTool,
+  type SubagentCapability,
+} from "./hardening/scoped-subagent.js";
+import { SessionLog } from "./hardening/session-log.js";
 import { createCoreTools } from "./tools/core-tools.js";
 import { buildSystemPromptWithMemories, createMemoryTool } from "./tools/memory.js";
 import { createSubagentTool } from "./tools/subagent.js";
@@ -17,6 +37,31 @@ export interface ReplOptions {
   maxContextTokens?: number;
   allowedModels?: readonly string[];
   model?: string;
+}
+
+export interface HardenedAgentOptions extends ReplOptions {
+  approvalGate?: ApprovalGate;
+  commandExecutor?: CommandExecutor;
+  sessionId?: string;
+  sessionDir?: string;
+  memoryTokenBudget?: number;
+  memoryQuery?: string;
+  subagentCeiling?: SubagentCapability;
+  maxToolOutputChars?: number;
+  softWatermark?: number;
+  hardWatermark?: number;
+  requireReadBeforeWrite?: boolean;
+}
+
+export interface HardenedAgentBundle {
+  agent: Agent;
+  pathJail: PathJail;
+  approvalGate: ApprovalGate;
+  outputGuard: OutputGuard;
+  fileLocks: FileLockTracker;
+  commandRunner: PolicyCommandRunner;
+  sessionLog: SessionLog;
+  backgroundCompaction: BackgroundCompactionManager;
 }
 
 export async function createConfiguredAgent(options: ReplOptions): Promise<Agent> {
@@ -50,6 +95,100 @@ export async function createConfiguredAgent(options: ReplOptions): Promise<Agent
       ? createCompactionStrategy(options.compactionMode)
       : undefined,
   });
+}
+
+export async function createHardenedAgent(
+  options: HardenedAgentOptions
+): Promise<HardenedAgentBundle> {
+  const provider = options.provider ?? createModelProviderFromEnv();
+  const memoryFilePath =
+    options.memoryFilePath ?? path.join(options.workspaceDir, "memories.txt");
+  const sessionDir =
+    options.sessionDir ?? path.join(options.workspaceDir, ".agent-sessions");
+  const sessionId = options.sessionId ?? `session-${crypto.randomUUID().slice(0, 8)}`;
+
+  const pathJail = new PathJail(options.workspaceDir, {
+    memoryFileName: path.basename(memoryFilePath),
+  });
+  const approvalGate = options.approvalGate ?? createAutoApproveGate();
+  const outputGuard = new OutputGuard({
+    workspaceDir: options.workspaceDir,
+    maxChars: options.maxToolOutputChars,
+  });
+  const fileLocks = new FileLockTracker();
+  const commandRunner = new PolicyCommandRunner({
+    writeExecutor: options.commandExecutor,
+    approvalGate,
+  });
+  const sessionLog = new SessionLog({ sessionDir, sessionId });
+  const backgroundCompaction = new BackgroundCompactionManager({
+    softWatermark: options.softWatermark,
+    hardWatermark: options.hardWatermark,
+  });
+
+  const loaded = await sessionLog.load();
+  const basePrompt = "You are a production-hardened coding assistant.";
+  const systemPrompt = await buildBudgetedSystemPrompt(
+    memoryFilePath,
+    basePrompt,
+    options.memoryQuery ?? "coding workspace tasks",
+    { maxTokens: options.memoryTokenBudget ?? 512 }
+  );
+
+  const coreTools = createCoreTools(options.workspaceDir, {
+    pathJail,
+    fileLocks,
+    approvalGate,
+    commandRunner,
+    requireReadBeforeWrite: options.requireReadBeforeWrite ?? true,
+  });
+  const memoryTool = createMemoryTool(memoryFilePath, {
+    approvalGate,
+    timestamped: true,
+  });
+  const allowedModels = options.allowedModels ?? ["gpt-5", "claude-sonnet"];
+
+  const subagentTool = createScopedSubagentTool({
+    baseTools: coreTools,
+    allowedModels,
+    capabilityCeiling: options.subagentCeiling ?? "read-only",
+    createSession: ({ tools, systemPrompt: childPrompt, model }) =>
+      new Agent({
+        provider,
+        tools,
+        systemPrompt: childPrompt,
+        model,
+        outputGuard,
+      }),
+  });
+
+  const initialMessages = loaded.messages.length > 0 ? loaded.messages : undefined;
+  if (!initialMessages) {
+    await sessionLog.append({ role: "system", content: systemPrompt });
+  }
+
+  const agent = new Agent({
+    provider,
+    tools: [...coreTools, memoryTool, subagentTool],
+    systemPrompt,
+    initialMessages,
+    model: options.model,
+    maxContextTokens: options.maxContextTokens,
+    backgroundCompaction,
+    outputGuard,
+    sessionLog,
+  });
+
+  return {
+    agent,
+    pathJail,
+    approvalGate,
+    outputGuard,
+    fileLocks,
+    commandRunner,
+    sessionLog,
+    backgroundCompaction,
+  };
 }
 
 export async function runRepl(options: ReplOptions): Promise<void> {
