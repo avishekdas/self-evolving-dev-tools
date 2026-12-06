@@ -9,11 +9,13 @@ const MIN_WINDOW_HEIGHT = 180;
 export interface WindowFrameProps {
   window: VibeWindowState;
   active?: boolean;
+  pinned?: boolean;
   viewportWidth?: number;
   viewportHeight?: number;
   onFocus: () => void;
   onMinimize: () => void;
   onClose: () => void;
+  onPin?: () => void;
   onMove: (x: number, y: number) => void;
   onResize: (width: number, height: number) => void;
   children: ReactNode | ((args: { isDragging: boolean }) => ReactNode);
@@ -45,15 +47,18 @@ export function clampWindowPosition(
 export function WindowFrame({
   window: win,
   active = false,
+  pinned,
   viewportWidth,
   viewportHeight,
   onFocus,
   onMinimize,
   onClose,
+  onPin,
   onMove,
   onResize,
   children,
 }: WindowFrameProps) {
+  const isPinned = pinned ?? Boolean(win.pinned);
   const [isDragging, setIsDragging] = useState(false);
 
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -249,6 +254,39 @@ export function WindowFrame({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          {onPin && (
+            <button
+              type="button"
+              aria-label={isPinned ? "Pinned" : "Pin App"}
+              title={
+                isPinned
+                  ? "Pinned to Desktop Cache (0 LLM calls)"
+                  : "Pin App Snapshot"
+              }
+              data-testid={`window-pin-${win.windowId}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onPin();
+              }}
+              style={{
+                width: 21,
+                height: 21,
+                borderRadius: 3,
+                border: "1px solid #ffffff",
+                background: isPinned
+                  ? "linear-gradient(180deg, #22c55e 0%, #15803d 100%)"
+                  : "linear-gradient(180deg, #60a5fa 0%, #2563eb 100%)",
+                color: "#ffffff",
+                fontWeight: 700,
+                fontSize: 11,
+                lineHeight: "17px",
+                cursor: "pointer",
+                padding: 0,
+              }}
+            >
+              {isPinned ? "📌" : "📍"}
+            </button>
+          )}
           <button
             type="button"
             aria-label="Minimize"

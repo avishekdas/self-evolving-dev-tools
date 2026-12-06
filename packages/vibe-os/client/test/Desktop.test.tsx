@@ -351,7 +351,14 @@ describe("Desktop", () => {
     const transport = createMockTransport();
     const desktopRef = createRef<DesktopHandle>();
 
-    const view = render(<Desktop ref={desktopRef} transport={transport} />);
+    const view = render(
+      <Desktop
+        ref={desktopRef}
+        transport={transport}
+        surfaceMode="direct"
+        allowDirectDemoSurface={true}
+      />
+    );
 
     // Default icons present
     for (const app of DEFAULT_DESKTOP_APPS) {
@@ -434,7 +441,14 @@ describe("Desktop", () => {
     const transport = createMockTransport();
     const desktopRef = createRef<DesktopHandle>();
 
-    const view = render(<Desktop ref={desktopRef} transport={transport} />);
+    const view = render(
+      <Desktop
+        ref={desktopRef}
+        transport={transport}
+        surfaceMode="direct"
+        allowDirectDemoSurface={true}
+      />
+    );
 
     const searchInput = view.getByTestId("catalog-search-input") as HTMLInputElement;
     setInputValue(searchInput, "pomodoro");

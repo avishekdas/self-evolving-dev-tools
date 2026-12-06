@@ -199,17 +199,17 @@ flowchart LR
 **Goal**: Harden Vibe OS with strict iframe/CSP/DOMPurify sandboxing, Zod JSON diffs, deterministic compute tools, and IndexedDB + Pin/Save template caching.
 
 ### Parallel Lanes (100% Disjoint — Purely Additive Modules, Zero Wiring)
-- [ ] **Lane A — Sandboxed Iframe, CSP Nonce & DOMPurify** (`packages/vibe-os/client/src/sanitizer.ts`, `iframe-runtime.ts`, `SandboxSurface.tsx`):
+- [x] ✅ **Lane A — Sandboxed Iframe, CSP Nonce & DOMPurify** (`packages/vibe-os/client/src/sanitizer.ts`, `iframe-runtime.ts`, `SandboxSurface.tsx`):
   - *TDD*: `test/sanitizer.test.ts` (blocks `<script>`, `onerror`, SVG `xlink:href`, `javascript:`, `<base>`, `<meta>`, `<form>`, `<iframe>`, `<template>`, `formaction`, unauthorized `setAttr` attributes per `SEC-1`), `test/iframe-runtime.test.ts` (direct DOM tests for `preventDefault`, `formState`, `focus` on `pointerdown`, `applyOps`), `test/SandboxSurface.test.tsx` (verifies `sandbox="allow-scripts"`, CSP nonce without `'unsafe-inline'`, drops spoofed `origin: "null"` `MessageEvent`s with mismatched `source`/`sessionNonce` per `SEC-1`).
   - *Impl*: `sanitizer.ts`, `iframe-runtime.ts`, `SandboxSurface.tsx`.
-- [ ] **Lane B — Typed JSON Diffs & Deterministic Compute Tools** (`packages/vibe-os/server/src/json-diff.ts`, `compute-tools.ts`):
+- [x] ✅ **Lane B — Typed JSON Diffs & Deterministic Compute Tools** (`packages/vibe-os/server/src/json-diff.ts`, `compute-tools.ts`):
   - *TDD*: `test/json-diff.test.ts` (Zod `DiffOp[]` validation + retry-with-error feedback on malformed JSON), `test/compute-tools.test.ts` (`math_eval` exact `sqrt(12)`, precedence, division-by-zero, zero `eval()`; `date_calc`; `query_records`).
   - *Impl*: `json-diff.ts` and `compute-tools.ts`.
-- [ ] **Lane C — IndexedDB Storage & Pinned Template Cache** (`packages/vibe-os/client/src/idb-file-store.ts`, `TemplatePinStore.ts`):
+- [x] ✅ **Lane C — IndexedDB Storage & Pinned Template Cache** (`packages/vibe-os/client/src/idb-file-store.ts`, `TemplatePinStore.ts`):
   - *TDD*: `test/TemplatePinStore.test.ts` (injects `sanitize` fn; tests save/load re-sanitized HTML snapshot, instant 0-LLM-call open, declarative `PinBinding` matching → <5ms deterministic tool execution, unmatched event fallback to LLM session; IndexedDB persistence via `fake-indexeddb`).
   - *Impl*: `idb-file-store.ts` and `TemplatePinStore.ts`.
 
 ### Integration, Demo & Gate
-- [ ] **M6.4 Integration**: Wire `SandboxSurface` + drag `pointer-events` guard + Pin/Save button into `WindowFrame.tsx` and `Desktop.tsx`, wire `json-diff.ts` + `compute-tools.ts` into `vibe-session.ts`, and connect `TemplatePinStore` with `sanitizer.ts`.
-- [ ] **Demoable Piece**: `npm run demo:p3-phase-b` launches hardened Vibe OS in strict sandboxed iframe mode: (1) Calculator computes exact `Math.sqrt(12)` via `math_eval`; (2) injected XSS payload is stripped/blocked by DOMPurify + CSP nonce; (3) pinning an app and re-opening renders instantaneously with deterministic tool bindings and 0 LLM calls.
-- [ ] **Final North Star Review & Diagram Update**: Full monorepo `npm run typecheck && npm test` green across all 4 packages (`core`, `agent-harness`, `pr-assistant`, `vibe-os`), verification of all 3 project North Stars, and turn `M6_HARD` green (`built`) in `docs/DESIGN.md` §8 (all components green!).
+- [x] ✅ **M6.4 Integration**: Wire `SandboxSurface` + drag `pointer-events` guard + Pin/Save button into `WindowFrame.tsx` and `Desktop.tsx`, wire `json-diff.ts` + `compute-tools.ts` into `vibe-session.ts`, and connect `TemplatePinStore` with `sanitizer.ts`.
+- [x] ✅ **Demoable Piece**: `npm run demo:p3-phase-b` launches hardened Vibe OS in strict sandboxed iframe mode: (1) Calculator computes exact `Math.sqrt(12)` via `math_eval`; (2) injected XSS payload is stripped/blocked by DOMPurify + CSP nonce; (3) pinning an app and re-opening renders instantaneously with deterministic tool bindings and 0 LLM calls.
+- [x] ✅ **Final North Star Review & Diagram Update**: Full monorepo `npm run typecheck && npm test` green across all 4 packages (`core`, `agent-harness`, `pr-assistant`, `vibe-os`), verification of all 3 project North Stars, and turn `M6_HARD` green (`built`) in `docs/DESIGN.md` §8 (all components green!).

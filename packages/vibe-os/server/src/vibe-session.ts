@@ -6,16 +6,23 @@ import {
   type Message,
   type ModelProvider,
 } from "@self-evolving/core";
-import type {
-  FilePickerRpcRequest,
-  FilePickerRpcResponse,
-  UiEvent,
+import {
+  SAFE_SET_ATTR_EXACT,
+  type DiffOp,
+  type FilePickerRpcRequest,
+  type FilePickerRpcResponse,
+  type UiEvent,
 } from "@self-evolving/vibe-os-shared";
+import { createComputeTools } from "./compute-tools.js";
 import { extractInitialHtml, parseDiffOps } from "./diff-parser.js";
+import { resolveJsonDiffWithRetry } from "./json-diff.js";
 import type { PendingRpcRecord, VibeServerEmitter } from "./types.js";
 
 const DEFAULT_FILE_PICKER_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_TOOL_ROUNDS = 8;
+const DEFAULT_MAX_DIFF_RETRIES = 2;
+
+export type VibeDiffMode = "xml" | "json";
 
 export interface VibeWindowActorOptions {
   windowId: string;
@@ -27,6 +34,10 @@ export interface VibeWindowActorOptions {
   model?: string;
   filePickerTimeoutMs?: number;
   maxToolRounds?: number;
+  hardened?: boolean;
+  diffMode?: VibeDiffMode;
+  enableComputeTools?: boolean;
+  maxDiffRetries?: number;
 }
 
 export interface VibeWindowState {
@@ -38,18 +49,42 @@ export interface VibeWindowState {
   readonly pendingRpcCount: number;
 }
 
-function buildSystemPrompt(appName: string, appDescription?: string): string {
+function buildSystemPrompt(
+  appName: string,
+  appDescription: string | undefined,
+  diffMode: VibeDiffMode,
+  enableComputeTools: boolean
+): string {
   const descLine = appDescription ? `Description: ${appDescription}\n` : "";
+  const safeAttrList = `${Array.from(SAFE_SET_ATTR_EXACT).join(", ")}, aria-*, data-*`;
+
+  const diffInstructions =
+    diffMode === "json"
+      ? [
+          'On subsequent UI events, respond ONLY with valid JSON matching DiffOp[] or {"ops": DiffOp[]} using:',
+          '  {"op": "replace", "targetId": "targetId", "html": "..."}',
+          '  {"op": "append", "targetId": "targetId", "html": "..."}',
+          '  {"op": "remove", "targetId": "targetId"}',
+          `  {"op": "setAttr", "targetId": "targetId", "name": "attr", "value": "val"} (allowed attrs: ${safeAttrList})`,
+        ]
+      : [
+          "On subsequent UI events, respond ONLY with minimal XML diff operations using:",
+          '  <replace id="targetId">...</replace>',
+          '  <append id="targetId">...</append>',
+          '  <remove id="targetId" />',
+          '  <set-attr id="targetId" name="attr" value="val" />',
+        ];
+
+  const toolInstructions = enableComputeTools
+    ? "Use open_file and save_file for OS file dialogs, and use math_eval, date_calc, and query_records for deterministic arithmetic, UTC calendar math, and record queries."
+    : "You may invoke the open_file and save_file tools when the user requests opening or saving files.";
+
   return [
     `You are the UI runtime for the Vibe OS desktop app "${appName}".`,
     descLine.trim(),
-    "On the initial render, return clean, self-contained semantic HTML with stable id attributes on interactive elements.",
-    "On subsequent UI events, respond ONLY with minimal XML diff operations using:",
-    '  <replace id="targetId">...</replace>',
-    '  <append id="targetId">...</append>',
-    '  <remove id="targetId" />',
-    '  <set-attr id="targetId" name="attr" value="val" />',
-    "You may invoke the open_file and save_file tools when the user requests opening or saving files.",
+    "On the initial render, return clean, self-contained semantic HTML with stable id attributes on interactive elements (no <script> or inline event handlers).",
+    ...diffInstructions,
+    toolInstructions,
   ]
     .filter((line) => line.length > 0)
     .join("\n");
@@ -91,6 +126,9 @@ export class VibeWindowActor {
   private readonly model?: string;
   private readonly filePickerTimeoutMs: number;
   private readonly maxToolRounds: number;
+  private readonly diffMode: VibeDiffMode;
+  private readonly enableComputeTools: boolean;
+  private readonly maxDiffRetries: number;
 
   private readonly messages: Message[];
   private readonly tools: AnyToolDefinition[];
@@ -115,11 +153,19 @@ export class VibeWindowActor {
     this.model = options.model;
     this.filePickerTimeoutMs = options.filePickerTimeoutMs ?? DEFAULT_FILE_PICKER_TIMEOUT_MS;
     this.maxToolRounds = options.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS;
+    this.diffMode = options.diffMode ?? (options.hardened ? "json" : "xml");
+    this.enableComputeTools = options.enableComputeTools ?? Boolean(options.hardened);
+    this.maxDiffRetries = options.maxDiffRetries ?? DEFAULT_MAX_DIFF_RETRIES;
 
     this.messages = [
       {
         role: "system",
-        content: buildSystemPrompt(this.appName, this.appDescription),
+        content: buildSystemPrompt(
+          this.appName,
+          this.appDescription,
+          this.diffMode,
+          this.enableComputeTools
+        ),
       },
     ];
     this.tools = this.createTools();
@@ -187,7 +233,11 @@ export class VibeWindowActor {
           return;
         }
 
-        const ops = parseDiffOps(finalContent);
+        const ops = await this.resolveDiffOps(finalContent);
+        if (this.closed) {
+          return;
+        }
+
         if (ops.length > 0) {
           this.domVersion += 1;
           this.emit({
@@ -200,6 +250,30 @@ export class VibeWindowActor {
       },
       () => event.baseDomVersion < this.domVersion
     );
+  }
+
+  private async resolveDiffOps(initialContent: string): Promise<DiffOp[]> {
+    if (this.diffMode !== "json") {
+      return parseDiffOps(initialContent);
+    }
+
+    const result = await resolveJsonDiffWithRetry({
+      initialContent,
+      maxRetries: this.maxDiffRetries,
+      requestRetry: async (retryPrompt) => {
+        if (this.closed) {
+          return "[]";
+        }
+        this.messages.push({ role: "user", content: retryPrompt });
+        return await this.runModelWithTools();
+      },
+    });
+
+    if (!result.ok) {
+      throw new Error(`Invalid JSON diff after ${result.attempts} attempt(s): ${result.error}`);
+    }
+
+    return result.ops;
   }
 
   public resolveFilePickerRpc(response: FilePickerRpcResponse): boolean {
@@ -411,7 +485,11 @@ export class VibeWindowActor {
       },
     });
 
-    return [openFileTool, saveFileTool];
+    const tools: AnyToolDefinition[] = [openFileTool, saveFileTool];
+    if (this.enableComputeTools) {
+      tools.push(...createComputeTools());
+    }
+    return tools;
   }
 
   private requestFilePickerRpc(params: {
@@ -487,6 +565,10 @@ export interface VibeSessionManagerOptions {
   model?: string;
   filePickerTimeoutMs?: number;
   maxToolRounds?: number;
+  hardened?: boolean;
+  diffMode?: VibeDiffMode;
+  enableComputeTools?: boolean;
+  maxDiffRetries?: number;
 }
 
 export interface OpenWindowOptions {
@@ -524,6 +606,10 @@ export class VibeSessionManager {
       model: this.options.model,
       filePickerTimeoutMs: this.options.filePickerTimeoutMs,
       maxToolRounds: this.options.maxToolRounds,
+      hardened: this.options.hardened,
+      diffMode: this.options.diffMode,
+      enableComputeTools: this.options.enableComputeTools,
+      maxDiffRetries: this.options.maxDiffRetries,
     });
 
     this.actors.set(params.windowId, actor);

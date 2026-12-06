@@ -223,3 +223,5 @@ export const VibeServerMessageSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type VibeServerMessage = z.infer<typeof VibeServerMessageSchema>;
+
+export * from "./compute.js";

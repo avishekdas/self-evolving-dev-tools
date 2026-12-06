@@ -19,7 +19,8 @@
     "demo:p1-phase-b": "tsx packages/agent-harness/src/demo-phase-b.ts",
     "demo:p2-phase-a": "tsx packages/pr-assistant/server/src/demo-phase-a.ts",
     "demo:p2-phase-b": "tsx packages/pr-assistant/server/src/demo-phase-b.ts",
-    "demo:p3-phase-a": "tsx packages/vibe-os/server/src/demo-phase-a.ts"
+    "demo:p3-phase-a": "tsx packages/vibe-os/server/src/demo-phase-a.ts",
+    "demo:p3-phase-b": "tsx packages/vibe-os/server/src/demo-phase-b.ts"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.0",

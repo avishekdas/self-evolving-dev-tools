@@ -9,14 +9,28 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import type {
-  CatalogApp,
-  FilePickerRpcRequest,
-  FilePickerRpcResponse,
-  UiEvent,
-  VibeServerMessage,
+import {
+  calculateDate,
+  evaluateMathExpression,
+  queryRecords,
+  type CatalogApp,
+  type DateCalcArgs,
+  type FilePickerRpcRequest,
+  type FilePickerRpcResponse,
+  type PinBinding,
+  type PinnedAppTemplate,
+  type QueryRecordsArgs,
+  type UiEvent,
+  type VibeServerMessage,
 } from "@self-evolving/vibe-os-shared";
 import { DirectSurface } from "./DirectSurface.js";
+import { SandboxSurface } from "./SandboxSurface.js";
+import { sanitizeHtml as defaultSanitizeHtml } from "./sanitizer.js";
+import {
+  TemplatePinStore,
+  executePinnedEvent,
+  type PinToolExecutor,
+} from "./TemplatePinStore.js";
 import { WindowFrame, clampWindowPosition } from "./WindowFrame.js";
 import type {
   AppSurfaceProps,
@@ -57,19 +71,28 @@ export const DEFAULT_DESKTOP_APPS: readonly DefaultDesktopApp[] = [
   },
 ];
 
+export type DesktopSurfaceMode = "sandbox" | "direct";
+
 export interface DesktopHandle {
   handleServerMessage: (message: VibeServerMessage) => void;
   openApp: (
     app: Pick<CatalogApp, "name" | "icon"> & { description?: string; initialPrompt?: string }
   ) => string;
+  pinWindow: (windowId: string, bindings?: PinBinding[]) => Promise<void>;
 }
 
 export interface DesktopProps {
   transport: DesktopTransport;
   defaultApps?: readonly DefaultDesktopApp[];
   initialWindows?: readonly VibeWindowState[];
+  /** Surface rendering mode. Defaults to Phase B strict "sandbox" mode. */
+  surfaceMode?: DesktopSurfaceMode;
+  /** Explicit Phase A demo gate required alongside surfaceMode="direct". */
   allowDirectDemoSurface?: boolean;
   sanitizeHtml?: (html: string) => string;
+  templatePinStore?: TemplatePinStore;
+  executePinnedTool?: PinToolExecutor;
+  resolvePinBindings?: (win: VibeWindowState) => PinBinding[];
   subscribeServerMessages?: (handler: (message: VibeServerMessage) => void) => () => void;
   renderFilePickerModal?: (props: FilePickerModalSlotProps) => ReactNode;
   renderAppSurface?: (props: AppSurfaceProps) => ReactNode;
@@ -82,13 +105,109 @@ function formatClock(date: Date): string {
   return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
+/**
+ * Default deterministic host tool executor for pinned apps (0 LLM calls, <5ms).
+ */
+export function executeDefaultPinnedTool(
+  tool: string,
+  args: Record<string, unknown>
+): unknown {
+  switch (tool) {
+    case "math_eval": {
+      const expr = typeof args.expression === "string" ? args.expression : "";
+      const value = evaluateMathExpression(expr);
+      return { ok: true, expression: expr, value };
+    }
+    case "date_calc": {
+      return calculateDate(args as unknown as DateCalcArgs);
+    }
+    case "query_records": {
+      return {
+        ok: true,
+        ...queryRecords(args as unknown as QueryRecordsArgs),
+      };
+    }
+    default:
+      throw new Error(`Unsupported deterministic pinned tool "${tool}"`);
+  }
+}
+
+function inferPinBindingsFromHtml(html: string): PinBinding[] {
+  if (!html || typeof DOMParser !== "function") {
+    return [];
+  }
+
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const inferred: PinBinding[] = [];
+
+  // 1. Declarative data-pin-* attributes
+  const tagged = doc.querySelectorAll("[data-pin-tool][id]");
+  for (const el of tagged) {
+    const tool = el.getAttribute("data-pin-tool")?.trim();
+    const targetSelector = el.getAttribute("data-pin-target")?.trim();
+    if (!tool || !targetSelector || !el.id) {
+      continue;
+    }
+    const rawEvent = el.getAttribute("data-pin-event")?.trim();
+    const event: PinBinding["event"] =
+      rawEvent === "submit" || rawEvent === "change" ? rawEvent : "click";
+
+    let argSelectors: Record<string, string> = {};
+    const rawArgs = el.getAttribute("data-pin-args");
+    if (rawArgs) {
+      try {
+        const parsed = JSON.parse(rawArgs) as Record<string, unknown>;
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === "string" && v.trim().length > 0) {
+            argSelectors[k] = v.trim();
+          }
+        }
+      } catch {
+        argSelectors = {};
+      }
+    }
+
+    inferred.push({
+      event,
+      selector: `#${el.id}`,
+      tool,
+      argSelectors,
+      targetSelector,
+    });
+  }
+
+  if (inferred.length > 0) {
+    return inferred;
+  }
+
+  // 2. Classic Calculator pattern (#btn-eq + input + display)
+  const eqBtn = doc.querySelector("#btn-eq");
+  const inputEl = doc.querySelector("#calc-input, #expression");
+  const displayEl = doc.querySelector("#calc-display, #display");
+  if (eqBtn?.id && inputEl?.id && displayEl?.id) {
+    inferred.push({
+      event: "click",
+      selector: `#${eqBtn.id}`,
+      tool: "math_eval",
+      argSelectors: { expression: `#${inputEl.id}` },
+      targetSelector: `#${displayEl.id}`,
+    });
+  }
+
+  return inferred;
+}
+
 export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
   {
     transport,
     defaultApps = DEFAULT_DESKTOP_APPS,
     initialWindows = [],
+    surfaceMode = "sandbox",
     allowDirectDemoSurface = true,
-    sanitizeHtml,
+    sanitizeHtml = defaultSanitizeHtml,
+    templatePinStore,
+    executePinnedTool = executeDefaultPinnedTool,
+    resolvePinBindings,
     subscribeServerMessages,
     renderFilePickerModal,
     renderAppSurface,
@@ -103,13 +222,71 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
   const [catalogResults, setCatalogResults] = useState<CatalogApp[]>([]);
   const [activeFilePicker, setActiveFilePicker] = useState<FilePickerRpcRequest | null>(null);
   const [clockText, setClockText] = useState(() => formatClock(new Date()));
+  const [pinnedAppNames, setPinnedAppNames] = useState<Set<string>>(() => new Set());
 
+  const windowsRef = useRef<VibeWindowState[]>(windows);
+  windowsRef.current = windows;
+
+  const pinnedAppNamesRef = useRef<Set<string>>(pinnedAppNames);
+  pinnedAppNamesRef.current = pinnedAppNames;
+
+  const pinnedCacheRef = useRef<Map<string, PinnedAppTemplate>>(new Map());
   const nextWindowSeqRef = useRef(1);
   const nextCatalogReqSeqRef = useRef(1);
   const zIndexCounterRef = useRef(
     initialWindows.reduce((max, w) => Math.max(max, w.zIndex), 10)
   );
   const catalogInputRef = useRef<HTMLInputElement | null>(null);
+
+  const ownedPinStore = useMemo(() => {
+    if (templatePinStore) {
+      return null;
+    }
+    return new TemplatePinStore({ sanitize: sanitizeHtml });
+  }, [templatePinStore, sanitizeHtml]);
+
+  const pinStore = templatePinStore ?? ownedPinStore!;
+
+  useEffect(() => {
+    return () => {
+      ownedPinStore?.close();
+    };
+  }, [ownedPinStore]);
+
+  // Pre-warm pinned template cache from IndexedDB/fallback store (re-sanitized on load)
+  useEffect(() => {
+    let cancelled = false;
+    void pinStore.listPinnedApps().then(
+      (templates) => {
+        if (cancelled) return;
+        const nextMap = new Map<string, PinnedAppTemplate>();
+        const nextNames = new Set<string>();
+        for (const tpl of templates) {
+          nextMap.set(tpl.appName, {
+            ...tpl,
+            htmlSnapshot: sanitizeHtml(tpl.htmlSnapshot),
+          });
+          nextNames.add(tpl.appName);
+        }
+        pinnedCacheRef.current = nextMap;
+        const prevNames = pinnedAppNamesRef.current;
+        if (
+          prevNames.size === nextNames.size &&
+          Array.from(nextNames).every((name) => prevNames.has(name))
+        ) {
+          return;
+        }
+        setPinnedAppNames(nextNames);
+      },
+      () => {
+        // Ignore store warm-up errors in restricted contexts
+      }
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pinStore, sanitizeHtml]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -149,6 +326,63 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
       const rawY = 48 + ((seq - 1) % 6) * 28;
       const pos = clampWindowPosition(rawX, rawY, DEFAULT_WIN_WIDTH, DEFAULT_WIN_HEIGHT, vw, vh);
 
+      const cachedPin = pinnedCacheRef.current.get(app.name);
+      if (cachedPin) {
+        const cleanSnapshot = sanitizeHtml(cachedPin.htmlSnapshot);
+        const nextWindow: VibeWindowState = {
+          windowId,
+          appName: app.name,
+          icon: cachedPin.icon ?? app.icon,
+          html: cleanSnapshot,
+          domVersion: 1,
+          pendingOps: [],
+          busy: false,
+          minimized: false,
+          zIndex,
+          x: pos.x,
+          y: pos.y,
+          width: DEFAULT_WIN_WIDTH,
+          height: DEFAULT_WIN_HEIGHT,
+          pinned: true,
+          pinBindings: cachedPin.bindings,
+          serverBacked: false,
+        };
+
+        setWindows((prev) => [...prev, nextWindow]);
+        setStartMenuOpen(false);
+
+        // Refresh asynchronously from TemplatePinStore (re-sanitized on load) without calling LLM
+        void pinStore.getPinnedApp(app.name).then(
+          (fresh) => {
+            if (!fresh) return;
+            const resanitized = sanitizeHtml(fresh.htmlSnapshot);
+            pinnedCacheRef.current.set(app.name, {
+              ...fresh,
+              htmlSnapshot: resanitized,
+            });
+            if (resanitized === cleanSnapshot) {
+              return;
+            }
+            setWindows((prev) =>
+              prev.map((w) =>
+                w.windowId === windowId && w.pinned && !w.serverBacked && w.domVersion === 1
+                  ? {
+                      ...w,
+                      html: resanitized,
+                      pinBindings: fresh.bindings,
+                    }
+                  : w
+              )
+            );
+          },
+          () => {
+            // Keep cached snapshot
+          }
+        );
+
+        return windowId;
+      }
+
       const nextWindow: VibeWindowState = {
         windowId,
         appName: app.name,
@@ -163,6 +397,8 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
         y: pos.y,
         width: DEFAULT_WIN_WIDTH,
         height: DEFAULT_WIN_HEIGHT,
+        pinned: false,
+        serverBacked: true,
       };
 
       setWindows((prev) => [...prev, nextWindow]);
@@ -177,7 +413,50 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
 
       return windowId;
     },
-    [transport]
+    [pinStore, sanitizeHtml, transport]
+  );
+
+  const pinWindow = useCallback(
+    async (windowId: string, explicitBindings?: PinBinding[]): Promise<void> => {
+      const targetWin = windowsRef.current.find((w) => w.windowId === windowId);
+      if (!targetWin) {
+        return;
+      }
+
+      const bindings =
+        explicitBindings ??
+        (targetWin.pinBindings && targetWin.pinBindings.length > 0
+          ? targetWin.pinBindings
+          : resolvePinBindings?.(targetWin) ?? inferPinBindingsFromHtml(targetWin.html));
+
+      const cleanSnapshot = sanitizeHtml(targetWin.html);
+      const saved = await pinStore.pinApp({
+        appName: targetWin.appName,
+        icon: targetWin.icon,
+        htmlSnapshot: cleanSnapshot,
+        bindings,
+      });
+
+      pinnedCacheRef.current.set(saved.appName, saved);
+      setPinnedAppNames((prev) => {
+        const next = new Set(prev);
+        next.add(saved.appName);
+        return next;
+      });
+
+      setWindows((prev) =>
+        prev.map((w) =>
+          w.windowId === windowId
+            ? {
+                ...w,
+                pinned: true,
+                pinBindings: saved.bindings,
+              }
+            : w
+        )
+      );
+    },
+    [pinStore, resolvePinBindings, sanitizeHtml]
   );
 
   const launchDesktopApp = useCallback(
@@ -215,7 +494,6 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
         const target = prev.find((w) => w.windowId === windowId);
         if (!target) return prev;
 
-        // If minimized or not currently active top-most window, restore & focus
         const isCurrentlyTop = !target.minimized && windowId === topVisibleWindowId;
         if (isCurrentlyTop) {
           return prev.map((w) =>
@@ -235,8 +513,11 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
 
   const closeWindow = useCallback(
     (windowId: string) => {
+      const closingWin = windowsRef.current.find((w) => w.windowId === windowId);
       setWindows((prev) => prev.filter((w) => w.windowId !== windowId));
-      transport.closeWindow(windowId);
+      if (!closingWin || closingWin.serverBacked !== false) {
+        transport.closeWindow(windowId);
+      }
     },
     [transport]
   );
@@ -268,9 +549,70 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
 
   const handleUiEvent = useCallback(
     (event: UiEvent) => {
+      const targetWin = windowsRef.current.find((w) => w.windowId === event.windowId);
+      if (targetWin?.pinned) {
+        const cached = pinnedCacheRef.current.get(targetWin.appName);
+        const template: PinnedAppTemplate = cached ?? {
+          appName: targetWin.appName,
+          icon: targetWin.icon,
+          htmlSnapshot: targetWin.html,
+          bindings: targetWin.pinBindings ?? [],
+          pinnedAt: new Date().toISOString(),
+        };
+
+        void executePinnedEvent({
+          template,
+          event,
+          executeTool: executePinnedTool,
+        }).then(
+          (result) => {
+            if (result.matched) {
+              setWindows((prev) =>
+                prev.map((w) => {
+                  if (w.windowId !== event.windowId) return w;
+                  const maxQueued = w.pendingOps.reduce(
+                    (max, batch) => Math.max(max, batch.targetDomVersion),
+                    w.domVersion
+                  );
+                  const nextVersion = maxQueued + 1;
+                  return {
+                    ...w,
+                    pendingOps: [
+                      ...w.pendingOps,
+                      { targetDomVersion: nextVersion, ops: result.ops },
+                    ],
+                  };
+                })
+              );
+              return;
+            }
+
+            // Unmatched event on pinned window falls back gracefully to the LLM session
+            if (!targetWin.serverBacked) {
+              setWindows((prev) =>
+                prev.map((w) =>
+                  w.windowId === targetWin.windowId ? { ...w, serverBacked: true } : w
+                )
+              );
+              transport.openWindow({
+                windowId: targetWin.windowId,
+                appName: targetWin.appName,
+                initialPrompt: `Resume interactive session for pinned app "${targetWin.appName}" with current HTML:\n${targetWin.html}`,
+              });
+            }
+            transport.sendUiEvent(event);
+          },
+          () => {
+            // Tool execution error falls back to LLM session
+            transport.sendUiEvent(event);
+          }
+        );
+        return;
+      }
+
       transport.sendUiEvent(event);
     },
-    [transport]
+    [executePinnedTool, transport]
   );
 
   const handleServerMessage = useCallback((message: VibeServerMessage) => {
@@ -289,6 +631,7 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
                     pendingOps: [],
                     busy: false,
                     error: undefined,
+                    serverBacked: true,
                   }
                 : w
             );
@@ -310,6 +653,7 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
               y: 56,
               width: DEFAULT_WIN_WIDTH,
               height: DEFAULT_WIN_HEIGHT,
+              serverBacked: true,
             },
           ];
         });
@@ -370,8 +714,9 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
     () => ({
       handleServerMessage,
       openApp,
+      pinWindow,
     }),
-    [handleServerMessage, openApp]
+    [handleServerMessage, openApp, pinWindow]
   );
 
   useEffect(() => {
@@ -439,36 +784,47 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
           zIndex: 1,
         }}
       >
-        {defaultApps.map((app) => (
-          <button
-            key={app.id}
-            type="button"
-            data-testid={`desktop-icon-${app.id}`}
-            title={app.description}
-            onClick={() => launchDesktopApp(app)}
-            style={{
-              width: 82,
-              padding: "6px 4px",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: 4,
-              background: "transparent",
-              border: "1px solid transparent",
-              borderRadius: 4,
-              color: "#ffffff",
-              cursor: "pointer",
-              textShadow: "1px 1px 2px rgba(0, 0, 0, 0.85)",
-              fontSize: 12,
-              fontWeight: 600,
-            }}
-          >
-            <span aria-hidden="true" style={{ fontSize: 30, lineHeight: 1 }}>
-              {app.icon}
-            </span>
-            <span>{app.name}</span>
-          </button>
-        ))}
+        {defaultApps.map((app) => {
+          const isPinnedApp = pinnedAppNames.has(app.name);
+          return (
+            <button
+              key={app.id}
+              type="button"
+              data-testid={`desktop-icon-${app.id}`}
+              data-pinned={isPinnedApp ? "true" : "false"}
+              title={
+                isPinnedApp
+                  ? `${app.description} (Pinned for instant 0-LLM open)`
+                  : app.description
+              }
+              onClick={() => launchDesktopApp(app)}
+              style={{
+                width: 82,
+                padding: "6px 4px",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 4,
+                background: "transparent",
+                border: "1px solid transparent",
+                borderRadius: 4,
+                color: "#ffffff",
+                cursor: "pointer",
+                textShadow: "1px 1px 2px rgba(0, 0, 0, 0.85)",
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+            >
+              <span aria-hidden="true" style={{ fontSize: 30, lineHeight: 1 }}>
+                {app.icon}
+              </span>
+              <span>
+                {app.name}
+                {isPinnedApp ? " 📌" : ""}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Infinite App Catalog Search Widget (Top-Right) */}
@@ -615,9 +971,13 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
           key={win.windowId}
           window={win}
           active={!win.minimized && win.windowId === topVisibleWindowId}
+          pinned={Boolean(win.pinned)}
           onFocus={() => focusWindow(win.windowId)}
           onMinimize={() => minimizeWindow(win.windowId)}
           onClose={() => closeWindow(win.windowId)}
+          onPin={() => {
+            void pinWindow(win.windowId);
+          }}
           onMove={(x, y) => moveWindow(win.windowId, x, y)}
           onResize={(width, height) => resizeWindow(win.windowId, width, height)}
         >
@@ -637,13 +997,17 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
               return renderAppSurface(surfaceProps);
             }
 
-            return (
-              <DirectSurface
-                {...surfaceProps}
-                allowDirectDemoSurface={allowDirectDemoSurface}
-                sanitizeHtml={sanitizeHtml}
-              />
-            );
+            if (surfaceMode === "direct" && allowDirectDemoSurface) {
+              return (
+                <DirectSurface
+                  {...surfaceProps}
+                  allowDirectDemoSurface={allowDirectDemoSurface}
+                  sanitizeHtml={sanitizeHtml}
+                />
+              );
+            }
+
+            return <SandboxSurface {...surfaceProps} />;
           }}
         </WindowFrame>
       ))}
@@ -712,7 +1076,7 @@ export const Desktop = forwardRef<DesktopHandle, DesktopProps>(function Desktop(
         </div>
       )}
 
-      {/* OS File Picker Modal Slot (wired in M5.4 to Lane C FilePickerModal) */}
+      {/* OS File Picker Modal Slot */}
       {activeFilePicker && renderFilePickerModal && (
         <div
           data-testid="file-picker-modal-slot"

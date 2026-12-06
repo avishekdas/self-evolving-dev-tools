@@ -13,10 +13,12 @@ import {
   type VibeServerMessage,
 } from "@self-evolving/vibe-os-shared";
 import { CatalogGenerator } from "./catalog.js";
-import { VibeSessionManager } from "./vibe-session.js";
+import { VibeSessionManager, type VibeDiffMode } from "./vibe-session.js";
 
 export * from "./types.js";
 export * from "./diff-parser.js";
+export * from "./json-diff.js";
+export * from "./compute-tools.js";
 export * from "./vibe-session.js";
 export * from "./catalog.js";
 
@@ -24,12 +26,20 @@ export interface VibeOsServerOptions {
   provider?: ModelProvider;
   model?: string;
   filePickerTimeoutMs?: number;
+  hardened?: boolean;
+  diffMode?: VibeDiffMode;
+  enableComputeTools?: boolean;
+  maxDiffRetries?: number;
 }
 
 export class VibeOsServer {
   private readonly provider: ModelProvider;
   private readonly model?: string;
   private readonly filePickerTimeoutMs?: number;
+  private readonly hardened?: boolean;
+  private readonly diffMode?: VibeDiffMode;
+  private readonly enableComputeTools?: boolean;
+  private readonly maxDiffRetries?: number;
   private readonly catalog: CatalogGenerator;
 
   private readonly wss: WebSocketServer;
@@ -40,6 +50,10 @@ export class VibeOsServer {
     this.provider = options.provider ?? createModelProviderFromEnv();
     this.model = options.model;
     this.filePickerTimeoutMs = options.filePickerTimeoutMs;
+    this.hardened = options.hardened;
+    this.diffMode = options.diffMode;
+    this.enableComputeTools = options.enableComputeTools;
+    this.maxDiffRetries = options.maxDiffRetries;
     this.catalog = new CatalogGenerator({
       provider: this.provider,
       model: this.model,
@@ -133,6 +147,10 @@ export class VibeOsServer {
       provider: this.provider,
       model: this.model,
       filePickerTimeoutMs: this.filePickerTimeoutMs,
+      hardened: this.hardened,
+      diffMode: this.diffMode,
+      enableComputeTools: this.enableComputeTools,
+      maxDiffRetries: this.maxDiffRetries,
       emit: (msg) => this.send(ws, msg),
     });
     this.connections.set(ws, manager);
@@ -212,7 +230,9 @@ export class VibeOsServer {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const port = process.env.PORT ? Number(process.env.PORT) : 3002;
-  const server = new VibeOsServer();
+  const server = new VibeOsServer({
+    hardened: process.env.VIBE_PHASE_A !== "1",
+  });
   server
     .listen(port, "127.0.0.1")
     .then(({ host, port: boundPort, wsUrl }) => {

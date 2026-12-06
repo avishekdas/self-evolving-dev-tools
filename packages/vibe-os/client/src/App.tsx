@@ -6,7 +6,9 @@ import {
 } from "@self-evolving/vibe-os-shared";
 import { Desktop } from "./Desktop.js";
 import { FilePickerModal } from "./FilePickerModal.js";
-import { LocalStorageFileStore } from "./file-store.js";
+import { IndexedDbFileStore } from "./idb-file-store.js";
+import { sanitizeHtml } from "./sanitizer.js";
+import { TemplatePinStore } from "./TemplatePinStore.js";
 import type { DesktopTransport, FilePickerModalSlotProps } from "./types.js";
 
 function resolveWsUrl(): string {
@@ -17,7 +19,15 @@ function resolveWsUrl(): string {
 export function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const listenersRef = useRef<Set<(msg: VibeServerMessage) => void>>(new Set());
-  const fileStore = useMemo(() => new LocalStorageFileStore(), []);
+  const fileStore = useMemo(() => new IndexedDbFileStore(), []);
+  const pinStore = useMemo(() => new TemplatePinStore({ sanitize: sanitizeHtml }), []);
+
+  useEffect(() => {
+    return () => {
+      fileStore.close();
+      pinStore.close();
+    };
+  }, [fileStore, pinStore]);
 
   useEffect(() => {
     const ws = new WebSocket(resolveWsUrl());
@@ -97,6 +107,9 @@ export function App() {
   return (
     <Desktop
       transport={transport}
+      surfaceMode="sandbox"
+      sanitizeHtml={sanitizeHtml}
+      templatePinStore={pinStore}
       subscribeServerMessages={subscribeServerMessages}
       renderFilePickerModal={renderFilePickerModal}
     />

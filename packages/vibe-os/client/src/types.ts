@@ -3,6 +3,7 @@ import type {
   DiffOp,
   FilePickerRpcRequest,
   FilePickerRpcResponse,
+  PinBinding,
   UiEvent,
 } from "@self-evolving/vibe-os-shared";
 
@@ -20,6 +21,9 @@ export interface VibeWindowState {
   y: number;
   width: number;
   height: number;
+  pinned?: boolean;
+  pinBindings?: PinBinding[];
+  serverBacked?: boolean;
   error?: string;
 }
 
