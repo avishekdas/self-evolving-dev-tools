@@ -1,15 +1,44 @@
+# Dependencies
 node_modules/
+
+# Build & TypeScript incremental outputs
 dist/
+build/
 *.tsbuildinfo
+
+# Environment & secrets
 .env
 .env.*
 !.env.example
+
+# Agent runtime, session logs, memory & git worktrees
 .agent-tmp/
 .agent-sessions/
 .worktrees/
+self-mod-worktrees/
 memories.txt
+
+# SQLite databases & WAL sidecars
 *.db
 *.db-wal
 *.db-shm
-.DS_Store
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Test coverage, Vite/Vitest caches & logs
 coverage/
+.vite/
+.vitest/
+.cache/
+*.log
+npm-debug.log*
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
