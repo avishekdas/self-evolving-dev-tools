@@ -1,0 +1,15 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.agent-tmp/
+.agent-sessions/
+.worktrees/
+memories.txt
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+coverage/
